@@ -62,6 +62,12 @@ WorkbenchApp::WorkbenchApp(SerialSession::Source initial, QSettings& settings,
   initGuideConnections();
   initSpinConnections();
   initDeviceConnections();
+  connect(&guide_, &HardwareGuideViewModel::stateChanged, this,
+          &WorkbenchApp::handleGuideStateChanged);
+  connect(guide_.calibration(), &GuideCalibrationViewModel::stateChanged, this,
+          &WorkbenchApp::handleGuideStateChanged);
+  connect(guide_.spin(), &GuideSpinViewModel::paramsUiChanged, this,
+          &WorkbenchApp::handleGuideStateChanged);
   selectSource();
 }
 
@@ -115,9 +121,11 @@ void WorkbenchApp::initGuideConnections() {
                 calibration->showMessage(
                     matched ? u"模拟重启后，全部标量与两张 256 点表一致。"_s
                             : u"未找到模拟保存快照。"_s);
+                if (matched) verify_pending_.remove(device_uid_);
               } else {
                 session_.applySimulatedAction(task, {});
                 if (task == u"config.save"_s) {
+                  verify_pending_.insert(device_uid_);
                   calibration->showMessage(u"整份配置已保存到模拟 Flash。"_s);
                 }
               }
@@ -174,9 +182,12 @@ void WorkbenchApp::initSpinConnections() {
           refresh();
         }
         updateButtons();
+        finishPendingClose();
       });
   connect(&spin_controller_, &guide::SpinController::phaseChanged, this,
           [this](guide::SpinPhase phase, const QString& detail) {
+            if (phase == guide::SpinPhase::Running) spin_ran_ = true;
+            if (phase != guide::SpinPhase::Uncertain) powered_off_ = false;
             if (!currentTarget().isReal() && phase == guide::SpinPhase::Fault) {
               session_.setSimulatedEmergencyStop(true);
               QTimer::singleShot(0, this, [this] {
@@ -211,7 +222,8 @@ void WorkbenchApp::initSpinConnections() {
               guide_.calibrationViewModel()->setSnapshot(
                   session_.simulatedSnapshot());
             } else {
-              spin_read_ram_after_end_ = from_calibration;
+              // 写入后重新读回整份 RAM，才能算出还有几项没存进 Flash。
+              spin_read_ram_after_end_ = true;
               guide_.calibrationViewModel()->setSnapshot({});
             }
             if (from_calibration) {
@@ -241,8 +253,7 @@ void WorkbenchApp::initSpinConnections() {
             spin_read_ram_after_end_ = false;
             if (auto* spin = guide_.spinViewModel()) spin->showMessage(msg);
             if (auto* calibration = guide_.calibrationViewModel()) {
-              if ((guide_.activeSection() == 0 && !guide_.detailVisible()) ||
-                  calibration->paramsDialogOpen()) {
+              if (guide_.activeSection() == 0 && !guide_.detailVisible()) {
                 calibration->showMessage(msg);
               }
             }
@@ -271,26 +282,6 @@ void WorkbenchApp::initSpinConnections() {
             if (auto* spin = guide_.spinViewModel()) spin->showMessage(message);
             showFeedback(message);
           });
-  connect(
-      &spin_controller_, &guide::SpinController::flashSaved, this,
-      [this](const QString& message, const QJsonObject& saved) {
-        if (!currentTarget().isReal()) {
-          session_.applySimulatedAction(u"config.save"_s, {});
-          if (auto* calibration = guide_.calibrationViewModel()) {
-            calibration->setSnapshot(session_.simulatedSnapshot());
-            calibration->setSavedSnapshot(session_.simulatedSavedSnapshot());
-          }
-          refresh();
-        } else if (!saved.isEmpty()) {
-          const auto uid = saved.value(u"board_uid"_s).toString();
-          if (!uid.isEmpty()) recordCalibrationSave(uid, saved);
-          if (auto* calibration = guide_.calibrationViewModel()) {
-            calibration->setSnapshot(saved);
-          }
-        }
-        if (auto* spin = guide_.spinViewModel()) spin->showMessage(message);
-        showFeedback({});
-      });
 
   if (auto* spin = guide_.spinViewModel()) {
     const QVariant saved_rate = settings_.value(u"spin/stream_rate_hz"_s);
@@ -339,20 +330,6 @@ void WorkbenchApp::initSpinConnections() {
             });
     connect(spin, &GuideSpinViewModel::stopSpinRequested, this,
             [this] { spin_controller_.stopSpin(); });
-    connect(spin, &GuideSpinViewModel::emergencyStopRequested, this, [this] {
-      if (spin_active_) {
-        spin_controller_.emergencyStop();
-        return;
-      }
-      if (worker_ || (!session_.connected() && currentTarget().isReal())) {
-        return;
-      }
-      spin_target_ = currentTarget();
-      spin_controller_.setSimulatedMode(
-          !spin_target_.isReal(),
-          spin_target_.source == SerialSession::Source::Calibrated);
-      spin_controller_.emergencyStop(makeSpinConsoleFactory(spin_target_));
-    });
     connect(spin, &GuideSpinViewModel::clearFaultRequested, this,
             [this, can_start_spin_op] {
               if (!session_.connected() || !can_start_spin_op(true)) return;
@@ -375,20 +352,6 @@ void WorkbenchApp::initSpinConnections() {
     connect(spin, &GuideSpinViewModel::writeParametersRequested, this,
             [this](const QJsonObject& values) {
               writeParameters(values, ParameterOperation::SpinWrite);
-            });
-    connect(spin, &GuideSpinViewModel::saveToFlashRequested, this,
-            [this, can_start_spin_op] {
-              if (!session_.connected() || !can_start_spin_op(false)) return;
-              showFeedback({});
-              spin_target_ = currentTarget();
-              spin_controller_.setSimulatedMode(
-                  !spin_target_.isReal(),
-                  spin_target_.source == SerialSession::Source::Calibrated);
-              spin_controller_.saveToFlash(
-                  makeSpinConsoleFactory(spin_target_),
-                  spin_target_.isReal()
-                      ? info_reply_.value(u"board_uid"_s).toString()
-                      : QString{});
             });
   }
 
@@ -498,9 +461,9 @@ void WorkbenchApp::initDeviceConnections() {
             spin->applyLoadedParameters(p);
           }
         }
-        if (current_tab_ == ToneTab) tone_parameters_pending_ = true;
+        if (currentTab() == ToneTab) tone_parameters_pending_ = true;
       }
-      if (tone_parameters_pending_ && current_tab_ == ToneTab) {
+      if (tone_parameters_pending_ && currentTab() == ToneTab) {
         QTimer::singleShot(0, this, [this] { refreshToneParameters(); });
       }
     }
@@ -522,6 +485,8 @@ void WorkbenchApp::initDeviceConnections() {
   connect(tone_controller_, &ToneController::changed, this, [this] {
     const auto audio = tone_controller_->snapshot();
     const bool hold_link = audio.localOutputLocked && !audio.unknown;
+    // 未知状态下原因会变，提示条要跟着更新。
+    if (audio.unknown) emit stateChanged();
     if (tone_output_locked_ == audio.outputLocked &&
         tone_holds_link_ == hold_link) {
       return;
@@ -529,14 +494,7 @@ void WorkbenchApp::initDeviceConnections() {
     tone_output_locked_ = audio.outputLocked;
     tone_holds_link_ = hold_link;
     updateButtons();
-    if (!tone_output_locked_ && close_after_tone_ && session_.connected()) {
-      QTimer::singleShot(0, this, [this] {
-        if (std::exchange(close_after_tone_, false) && !tone_output_locked_ &&
-            session_.connected()) {
-          emit closeWindowRequested();
-        }
-      });
-    }
+    finishPendingClose();
   });
 }
 
@@ -565,11 +523,6 @@ WorkbenchApp::~WorkbenchApp() {
   if (ThemeManager::globalInstance() == &theme_manager_) {
     ThemeManager::setGlobalInstance(nullptr);
   }
-}
-
-QStringList WorkbenchApp::tabLabels() const {
-  return {u"设备调试"_s, u"电机音频"_s, u"波形分析"_s, u"电机档案"_s,
-          u"外观"_s};
 }
 
 QStringList WorkbenchApp::sourceOptions() const {
@@ -613,14 +566,15 @@ void WorkbenchApp::navigateSelectedAction() {
       readiness_replies_.value(QString::fromLatin1(kActions[row])).toObject();
   if (reply[u"ready"_s].toBool()) {
     if (guide_.openTaskFromStatus(QString::fromLatin1(kActionTasks[row]))) {
-      completeSelectTab(DeviceTab);
+      openGuide();
       setStatusDialogOpen(false);
     }
   } else {
     guide_.navigateReason(reply[u"reason"_s].toString());
-    completeSelectTab(DeviceTab);
+    openGuide();
     setStatusDialogOpen(false);
   }
+  emit stateChanged();
 }
 
 void WorkbenchApp::setRawReadbackOpen(bool open) {
@@ -649,23 +603,9 @@ void WorkbenchApp::exportRamBackupPath(const QString& path) {
 
 void WorkbenchApp::openBoardMap() {
   if (guide_.openTaskFromStatus(u"power.first-dcbus"_s, u"vcc"_s)) {
-    completeSelectTab(DeviceTab);
+    openGuide();
     setStatusDialogOpen(false);
   }
-}
-
-void WorkbenchApp::selectTab(int index) {
-  if (index < 0 || index > AppearanceTab || index == current_tab_ || worker_ ||
-      spin_active_) {
-    return;
-  }
-  if (current_tab_ == MotorsTab && motor_profiles_) {
-    if (!motor_profiles_->requestLeave(
-            [this, index] { completeSelectTab(index); })) {
-      return;
-    }
-  }
-  completeSelectTab(index);
 }
 
 void WorkbenchApp::completeSelectTab(int index) {
@@ -678,6 +618,13 @@ void WorkbenchApp::completeSelectTab(int index) {
   } else if (index == ToneTab) {
     ensureTonePage();
   }
+  if (index == CalibrationTab || index == SpinTab || index == DiagnoseTab) {
+    openGuide();
+    guide_.showSection(index == CalibrationTab ? 0 : index == SpinTab ? 1 : 2);
+    emit stateChanged();
+    return;
+  }
+  guide_open_ = false;
   current_tab_ = index;
   if (tone_) {
     tone_->setActive(index == ToneTab);
@@ -696,7 +643,6 @@ void WorkbenchApp::completeSelectTab(int index) {
   if (index == ToneTab) {
     refreshToneParameters();
   }
-  updateBannerConnection();
   emit stateChanged();
 }
 
@@ -705,17 +651,9 @@ void WorkbenchApp::ensureTonePage() {
     return;
   }
   tone_ = new ToneViewModel(tone_controller_, this);
-  tone_->setActive(current_tab_ == ToneTab);
-  connect(tone_, &ToneViewModel::recoveryRequested, this, [this] {
-    if (outputUnknown()) {
-      selectTab(DeviceTab);
-      refresh();
-    } else {
-      tone_controller_->reconcile();
-    }
-  });
-  connect(tone_, &ToneViewModel::emergencyStopRequested, tone_controller_,
-          &ToneController::emergencyStop);
+  tone_->setActive(currentTab() == ToneTab);
+  connect(tone_, &ToneViewModel::deviceRequested, this,
+          [this] { selectTab(DeviceTab); });
   emit pagesChanged();
   updateButtons();
 }
@@ -727,7 +665,7 @@ void WorkbenchApp::ensureWavePage() {
   wave_ = new WaveViewModel(&settings_, this);
   wave_->setAppearance(theme_manager_.theme());
   wave_->setLiveAvailable(false);
-  wave_->setActive(current_tab_ == WaveTab);
+  wave_->setActive(currentTab() == WaveTab);
   emit pagesChanged();
 }
 
@@ -769,7 +707,7 @@ void WorkbenchApp::ensureAppearancePage() {
 }
 
 void WorkbenchApp::refreshToneParameters(bool force) {
-  if (current_tab_ != ToneTab || !tone_controller_ || !session_.connected() ||
+  if (currentTab() != ToneTab || !tone_controller_ || !session_.connected() ||
       tone_output_locked_ || worker_ || spin_active_) {
     return;
   }
@@ -915,7 +853,7 @@ void WorkbenchApp::setCanTelemetry(bool enabled) {
 
 void WorkbenchApp::requestRefresh() {
   showFeedback({});
-  if (current_tab_ == ToneTab && currentTarget().isReal() &&
+  if (currentTab() == ToneTab && currentTarget().isReal() &&
       session_.supportsTone()) {
     if (tone_output_locked_) {
       tone_controller_->reconcile();
@@ -925,44 +863,6 @@ void WorkbenchApp::requestRefresh() {
   } else {
     refresh();
   }
-}
-
-bool WorkbenchApp::canCloseWindow() {
-  if (worker_ || spin_active_) {
-    if (worker_) cancelWorker();
-    if (spin_active_) spin_controller_.stopSpin();
-    showFeedback(u"正在等待本次调试或试转收尾，请等结果返回后再关闭工作台。"_s);
-    return false;
-  }
-  if (motor_profiles_) {
-    if (motor_profiles_->hasModalOperation()) {
-      return false;
-    }
-    if (!motor_profiles_->requestLeave([this] {
-          QMetaObject::invokeMethod(this, &WorkbenchApp::closeWindowRequested,
-                                    Qt::QueuedConnection);
-        })) {
-      if (current_tab_ != MotorsTab) {
-        completeSelectTab(MotorsTab);
-      }
-      emit stateChanged();
-      return false;
-    }
-  }
-  if (worker_ || spin_active_) {
-    return false;
-  }
-  if (tone_output_locked_ && session_.connected()) {
-    close_after_tone_ = true;
-    if (tone_controller_->snapshot().canStop) {
-      tone_controller_->stop();
-    } else {
-      tone_controller_->reconcile();
-    }
-    return false;
-  }
-  closing_ = true;
-  return true;
 }
 
 bool WorkbenchApp::startGuiProxy(const QString& serverName) {

@@ -79,6 +79,15 @@ GuideSpinViewModel::GuideSpinViewModel(QObject* parent)
 
   bench_specs_ = BuildSpecList(kBenchSpecs);
   inner_specs_ = BuildSpecList(kInnerSpecs);
+  constexpr std::array<const char16_t*, 3> kFfLabels{
+      {u"电阻前馈", u"电感前馈", u"反电势前馈"}};
+  for (std::size_t i = 0; i < kFfKeys.size(); ++i) {
+    inner_specs_.append(
+        QVariantMap{{u"key"_s, QString::fromLatin1(kFfKeys[i])},
+                    {u"label"_s, QString::fromUtf16(kFfLabels[i])},
+                    {u"unit"_s, QString{}},
+                    {u"toggle"_s, true}});
+  }
   single_specs_ = BuildSpecList(kSingleSpecs);
   cascade_specs_ = BuildSpecList(kCascadeSpecs);
   shared_outer_specs_ = BuildSpecList(kSharedOuterSpecs);
@@ -146,10 +155,6 @@ GuideSpinViewModel::GuideSpinViewModel(QObject* parent)
 }
 
 GuideSpinViewModel::~GuideSpinViewModel() = default;
-
-QString GuideSpinViewModel::modeTagText() const {
-  return mode_ == guide::SpinMode::OpenLoop ? u"电压矢量"_s : u"电流内环"_s;
-}
 
 int GuideSpinViewModel::excitation() const {
   return excitation_ == guide::SpinExcitation::Step       ? 1
@@ -287,6 +292,7 @@ void GuideSpinViewModel::setMode(int mode_val) {
   const auto next = static_cast<guide::SpinMode>(mode_val);
   if (next == mode_) return;
   mode_ = next;
+  bench_tab_ = false;
   has_run_trace_ = false;
   last_run_was_curve_ = false;
   clearFreezeState();
@@ -309,6 +315,7 @@ void GuideSpinViewModel::setOuterView(int view_id) {
   }
   if (next == outer_view_) return;
   outer_view_ = next;
+  bench_tab_ = false;
   if (next == OuterView::Impedance) {
     last_run_was_curve_ = false;
     if (guide::isCurveExcitation(excitation_)) {
@@ -822,10 +829,6 @@ void GuideSpinViewModel::requestStart() {
 
 void GuideSpinViewModel::requestStop() { emit stopSpinRequested(); }
 
-void GuideSpinViewModel::requestEmergencyStop() {
-  emit emergencyStopRequested();
-}
-
 void GuideSpinViewModel::triggerBannerAction() {
   const QString act = blocker_action_id_;
   if (act == u"switch-open"_s) {
@@ -843,7 +846,7 @@ void GuideSpinViewModel::triggerBannerAction() {
     emit stateChanged();
     emit writeParametersRequested({{u"outer_loop_mode"_s, target_ctrl}});
   } else if (act == u"open-bench"_s) {
-    openBenchDialog();
+    setBenchTab(true);
   } else if (act == u"imp-set-ref"_s) {
     if (canEditRam()) emit setPositionReferenceRequested(0.0);
   } else if (act == u"clear-fault"_s) {
@@ -910,7 +913,6 @@ void GuideSpinViewModel::setConnectionState(bool available, bool simulation,
     telemetry_faulted_ = false;
     active_sample_rate_hz_ = 0;
     active_uart_stream_ = false;
-    save_flash_confirm_open_ = false;
   }
   conn_available_ = available;
   is_simulation_ = simulation;
@@ -1288,12 +1290,6 @@ void GuideSpinViewModel::refreshOperationalUi(
 
 void GuideSpinViewModel::refreshAll(bool refresh_overlays) {
   const bool imp = isImpedanceView();
-  params_title_ = mode_ == guide::SpinMode::OpenLoop           ? u"台架参数"_s
-                  : mode_ == guide::SpinMode::Current          ? u"电流环参数"_s
-                  : imp                                        ? u"阻抗边界"_s
-                  : effectiveOuterView() == OuterView::Cascade ? u"串联参数"_s
-                                                               : u"单环参数"_s;
-
   refreshImpedanceUi();
   syncRefCurveUi();
   if (refresh_overlays) refreshCurveMetrics();

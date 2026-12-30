@@ -14,9 +14,7 @@
 #include <utility>
 
 #include "commissioning/commissioning.hpp"
-#include "device/status_readback.hpp"
 #include "hardware_guide/guide_calibration_view_model.hpp"
-#include "hardware_guide/guide_firmware_identity.hpp"
 #include "hardware_guide/guide_saved_configuration.hpp"
 #include "hardware_guide/guide_spin_view_model.hpp"
 #include "shell/workbench_app.hpp"
@@ -325,10 +323,7 @@ bool WorkbenchApp::spinRunning() const {
                           phase == guide::SpinPhase::Stopping);
 }
 
-void WorkbenchApp::showFeedback(const QString& message) {
-  feedback_message_ = message;
-  updateFeedback();
-}
+void WorkbenchApp::showFeedback(const QString& message) { setNote(message); }
 
 void WorkbenchApp::updateFeedback() {
   QStringList messages;
@@ -339,43 +334,6 @@ void WorkbenchApp::updateFeedback() {
   if (!feedback_message_.isEmpty()) messages << feedback_message_;
   feedback_text_ = messages.join(u"\n"_s);
   emit stateChanged();
-}
-
-void WorkbenchApp::updateDeviceSummary() {
-  const auto uid = info_reply_.value(u"board_uid"_s).toString();
-  const auto firmware = guide::firmwareIdentity(info_reply_);
-  QStringList fields;
-  fields << (linkAvailable() ? u"已连接"_s : u"未连接"_s)
-         << (uid.isEmpty() ? u"板卡未识别"_s
-                           : u"G431 · %1"_s.arg(uid.right(6)));
-  if (outputUnknown()) {
-    fields << u"输出未知 · 待人工恢复"_s;
-  } else if (spinRunning()) {
-    fields << u"试转进行中"_s;
-  } else if (!status_reply_.isEmpty()) {
-    fields << device::axisStateNames().value(
-                  status_reply_.value(u"state"_s).toString(),
-                  status_reply_.value(u"state"_s).toString())
-           << (status_reply_.value(u"pwm"_s).toInt(-1) == 0 &&
-                       status_reply_.value(u"armed"_s).toInt(-1) == 0
-                   ? u"已关桥"_s
-                   : field_values_[0]);
-  } else {
-    fields << u"输出未读"_s;
-  }
-  fields << (status_reply_.isEmpty()
-                 ? u"故障未读"_s
-                 : (summary_metrics_[3] == u"无故障"_s ? u"无固件故障"_s
-                                                       : summary_metrics_[3]));
-  device_summary_text_ = fields.join(u"　"_s);
-  const auto& theme = theme_manager_.theme();
-  device_link_dot_color_ =
-      outputUnknown() ? theme.statusDangerInk()
-                      : (uid.isEmpty() ? theme.panelMuted(QColor("#76746b"))
-                                       : theme.statusSuccessInk());
-  device_summary_tooltip_ = uid.isEmpty()
-                                ? u"尚未读取板卡 UID 与固件版本"_s
-                                : u"UID: %1 · 固件: %2"_s.arg(uid, firmware);
 }
 
 bool WorkbenchApp::calibrationOutputUnknown() const {
@@ -397,6 +355,10 @@ bool WorkbenchApp::calibrationOutputUnknown() const {
 bool WorkbenchApp::outputUnknown() const {
   return calibrationOutputUnknown() ||
          spin_controller_.phase() == guide::SpinPhase::Uncertain;
+}
+
+bool WorkbenchApp::toneUnknown() const {
+  return tone_controller_ && tone_controller_->snapshot().unknown;
 }
 
 QString WorkbenchApp::calibrationSaveKey(const QString& uid) const {
@@ -446,6 +408,7 @@ void WorkbenchApp::startCalibration(const ConnectionTarget& target,
   });
   worker->setParent(this);
   worker_ = worker;
+  worker_action_ = task;
   worker_owns_link_ = true;
   panel->setExecuting(true);
   updateButtons();
@@ -456,9 +419,14 @@ void WorkbenchApp::startCalibration(const ConnectionTarget& target,
         cancel_.reset();
         worker_emergency_stop_.reset();
         worker->deleteLater();
+        const auto uid = expected[u"board_uid"_s].toString();
         if (result->save_sent) {
-          recordCalibrationSave(expected[u"board_uid"_s].toString(),
-                                result->saved);
+          recordCalibrationSave(uid, result->saved);
+        }
+        if (result->success && task == u"config.save"_s) {
+          verify_pending_.insert(uid);
+        } else if (result->success && task == u"verify"_s) {
+          verify_pending_.remove(uid);
         }
         const bool connected = !result->output_unknown && reopenSession(target);
         if (!connected || result->ram_may_have_changed ||
@@ -477,7 +445,7 @@ void WorkbenchApp::startCalibration(const ConnectionTarget& target,
         }
         if (!connected) resetDisplay();
         if (result->output_unknown) {
-          const auto uid = expected[u"board_uid"_s].toString();
+          powered_off_ = false;
           unconfirmed_calibrations_.insert(
               uid,
               {target, u"板卡 %1 · %2"_s.arg(uid.right(6), result->message)});
@@ -489,9 +457,11 @@ void WorkbenchApp::startCalibration(const ConnectionTarget& target,
         }
         worker_owns_link_ = false;
         worker_ = nullptr;
+        worker_action_.clear();
         panel->setExecuting(false);
         if (connected) refresh();
         updateButtons();
+        finishPendingClose();
       });
   worker->start();
 }

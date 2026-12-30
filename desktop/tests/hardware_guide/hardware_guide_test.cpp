@@ -796,7 +796,7 @@ int main(int argc, char** argv) {
     view.loadFromModule(u"PhaseChord"_s, u"HardwareGuidePage"_s);
     Require(view.status() == QQuickView::Ready,
             "HardwareGuidePage QML failed to load");
-    view.resize(1280, 800);
+    view.resize(1000, 800);
     view.show();
     SettleEvents();
     auto* root = view.rootObject();
@@ -820,14 +820,10 @@ int main(int argc, char** argv) {
     auto* board_tag = Item(root, u"guideBoardTag"_s);
     auto* reference_info = Item(root, u"guideReferenceInfo"_s);
 
-    Require(FindVisualItem(root, u"guideTabCalibration"_s) != nullptr &&
-                FindVisualItem(root, u"guideTabSpin"_s) != nullptr &&
-                FindVisualItem(root, u"guideTabDiagnose"_s) != nullptr &&
-                !FindVisualItem(root, u"guideRecord"_s) &&
+    Require(!FindVisualItem(root, u"guideRecord"_s) &&
                 !FindVisualItem(root, u"guideExecute"_s) &&
                 !FindVisualItem(root, u"guideVerdict"_s),
-            "streamlined guide page has 3 tabs and read-only detail view "
-            "without record/approval forms");
+            "detail view stays read-only without record/approval forms");
     Require(face_front->isVisible() && face_back->isVisible(),
             "board face toggle must be directly visible on the board toolbar");
     Require(!ItemText(reference_info).isEmpty(),

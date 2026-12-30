@@ -136,7 +136,8 @@ target_link_libraries(device_session PUBLIC bench_cli)
 
 set(workbench_qml_files
     qml/Main.qml
-    qml/components/DeviceStrip.qml
+    qml/components/NavRail.qml
+    qml/components/NoticeStrip.qml
     qml/components/PcAnalysisPlot.qml
     qml/components/PcBadge.qml
     qml/components/PcButton.qml
@@ -154,8 +155,10 @@ set(workbench_qml_files
     qml/components/PcTextField.qml
     qml/components/PcWavePlot.qml
     qml/components/PcXyPlot.qml
+    qml/components/ShellDialogs.qml
+    qml/components/TopBar.qml
     qml/pages/AppearancePage.qml
-    qml/pages/CalibrationParamsDialog.qml
+    qml/pages/DevicePage.qml
     qml/pages/DeviceStatusDialog.qml
     qml/pages/GuideCalibrationView.qml
     qml/pages/GuideDetailView.qml
@@ -167,7 +170,6 @@ set(workbench_qml_files
     qml/pages/GuideSpinView.qml
     qml/pages/HardwareGuidePage.qml
     qml/pages/MotorProfilePage.qml
-    qml/pages/SpinBenchDialog.qml
     qml/pages/TonePage.qml
     qml/pages/WavePage.qml
 )
@@ -236,6 +238,7 @@ qt_add_qml_module(workbench_qml
         src/shell/workbench_app_internal.hpp
         src/shell/workbench_app.cpp
         src/shell/workbench_app_connection.cpp
+        src/shell/workbench_app_shell.cpp
         src/shell/workbench_app_status.cpp
     QML_FILES ${workbench_qml_files}
 )
@@ -535,6 +538,12 @@ if(BUILD_TESTING)
     add_test(NAME workbench_layout COMMAND workbench_layout_test)
     add_test(NAME workbench_layout_performance COMMAND workbench_layout_test --performance)
 
+    add_executable(workbench_shell_test tests/shell/workbench_shell_test.cpp)
+    target_link_libraries(workbench_shell_test PRIVATE workbench_qml workbench_qmlplugin)
+    add_wave_demo(workbench_shell_test)
+    add_hardware_guide_demo(workbench_shell_test)
+    add_test(NAME workbench_shell COMMAND workbench_shell_test)
+
     add_executable(native_file_dialog_test tests/shell/native_file_dialog_test.cpp)
     target_link_libraries(native_file_dialog_test PRIVATE workbench_qml)
     add_test(NAME native_file_dialog COMMAND native_file_dialog_test)
@@ -547,7 +556,7 @@ if(BUILD_TESTING)
     set_tests_properties(
         wave_plot wave_analysis wave_xy_plot wave_page appearance tone_page motor_profile_page
         hardware_guide guide_spin_panel guide_spin_protocol guide_spin_impedance guide_spin_ref_curve guide_spin_safety hardware_guide_recovery guide_calibration device_refresh workbench_proxy_estop
-        workbench_layout workbench_layout_performance win_frameless_helper
+        workbench_layout workbench_layout_performance workbench_shell win_frameless_helper
         workbench_gui_wave workbench_gui_appearance workbench_gui_tone workbench_gui_guide
         PROPERTIES RUN_SERIAL TRUE ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     if(WIN32)
@@ -559,13 +568,13 @@ if(BUILD_TESTING)
                 task_execution guide_model tone_controller native_file_dialog win_frameless_helper
                 wave_plot wave_analysis wave_xy_plot wave_page appearance tone_page motor_profile_page
                 hardware_guide guide_spin_panel guide_spin_protocol guide_spin_impedance guide_spin_ref_curve guide_spin_safety hardware_guide_recovery guide_calibration device_refresh workbench_proxy_estop
-                workbench_layout workbench_layout_performance win_frameless_helper
+                workbench_layout workbench_layout_performance workbench_shell win_frameless_helper
                 workbench_gui_wave workbench_gui_appearance workbench_gui_tone workbench_gui_guide
                 PROPERTIES ENVIRONMENT_MODIFICATION "${test_dll_paths}")
         else()
             foreach(gui_target phasechord wave_plot_test wave_analysis_test wave_xy_plot_test
                     wave_page_test appearance_test tone_page_test motor_profile_page_test
-                    hardware_guide_test guide_spin_test hardware_guide_recovery_test workbench_layout_test win_frameless_helper_test)
+                    hardware_guide_test guide_spin_test hardware_guide_recovery_test workbench_layout_test workbench_shell_test win_frameless_helper_test)
                 qt_import_plugins(${gui_target} INCLUDE Qt6::QOffscreenIntegrationPlugin)
             endforeach()
         endif()

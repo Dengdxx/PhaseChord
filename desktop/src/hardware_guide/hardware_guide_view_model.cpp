@@ -319,8 +319,6 @@ bool HardwareGuideViewModel::showFinalFrame() const {
 
 void HardwareGuideViewModel::setAppearance(const AppearanceTheme& theme) {
   minimap_border_color_ = theme.panelMuted(QColor(u"#c9c6b9"_s));
-  section_active_color_ = theme.semanticInk(theme.accent(), theme.background());
-  section_muted_color_ = theme.panelMuted(QColor(u"#4d4c46"_s));
   spin_.setAppearance(theme);
   calibration_.setAppearance(theme);
   emit appearanceChanged();
@@ -376,8 +374,7 @@ void HardwareGuideViewModel::setSpinBusy(bool active) {
 void HardwareGuideViewModel::updateProgress(const QJsonObject& progress) {
   const QString state = progress.value(u"state"_s).toString();
   if (state == u"calibration"_s && progress[u"cal_progress"_s].isDouble()) {
-    notify(u"标定进度 %1%"_s.arg(100.0 * progress[u"cal_progress"_s].toDouble(),
-                                 0, 'f', 1));
+    calibration_.setProgress(progress[u"cal_progress"_s].toDouble());
   } else if (!state.isEmpty()) {
     notify(u"当前动作状态："_s + state);
   }
@@ -435,7 +432,7 @@ void HardwareGuideViewModel::navigateReason(const QString& reason) {
   if (reason == u"current_limit"_s || reason == u"trip_current"_s ||
       reason == u"pole_pairs"_s) {
     showSection(1);
-    spin_.openBenchDialog();
+    spin_.setBenchTab(true);
     notify(u"设备返回原因："_s + reason);
     return;
   }
@@ -444,7 +441,11 @@ void HardwareGuideViewModel::navigateReason(const QString& reason) {
       reason == u"calibration_current"_s || reason == u"calibration_settle"_s ||
       reason == u"calibration_speed"_s) {
     showSection(0);
-    calibration_.openParametersDialog();
+    calibration_.selectLimit(
+        reason == u"calibration_settle"_s    ? u"calibration_settle_s"_s
+        : reason == u"calibration_speed"_s   ? u"calibration_speed_turns_s"_s
+        : reason == u"calibration_current"_s ? u"calibration_current_a"_s
+                                             : u"calibration_voltage_v"_s);
     notify(u"设备返回原因："_s + reason);
     return;
   }
@@ -478,6 +479,7 @@ bool HardwareGuideViewModel::selectNode(const QString& id,
 bool HardwareGuideViewModel::openDetail(const QString& id,
                                         const QString& measurement) {
   if (!selectNode(id, measurement)) return false;
+  active_section_ = 2;
   detail_visible_ = true;
   emit stateChanged();
   return true;
@@ -493,11 +495,12 @@ bool HardwareGuideViewModel::routeTask(const QString& id,
   }
   if (id == u"config.save"_s) {
     showSection(0);
+    calibration_.selectTailStep(GuideCalibrationViewModel::SaveStep);
     return true;
   }
   if (id == u"config.bench-params"_s) {
     showSection(0);
-    calibration_.openParametersDialog();
+    calibration_.selectLimit(u"calibration_voltage_v"_s);
     return true;
   }
   if (id == u"current.step"_s) {

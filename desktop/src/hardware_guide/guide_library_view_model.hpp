@@ -6,18 +6,16 @@
 
 #include <QtQml/qqmlregistration.h>
 
-#include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
-#include <QSet>
 #include <QString>
 #include <QVariantList>
 
 #include "hardware_guide/guide_catalog.hpp"
 
 /** @brief 驱动 GuideLibraryView.qml
- * 的症状分组浏览、排查步骤折叠与全量测点搜索。 */
+ * 的症状分组浏览、排查步骤与全量测点搜索。 */
 class GuideLibraryViewModel final : public QObject {
   Q_OBJECT
   QML_ELEMENT
@@ -30,7 +28,7 @@ class GuideLibraryViewModel final : public QObject {
   Q_PROPERTY(int selectedSymptomIndex READ selectedSymptomIndex WRITE
                  selectSymptom NOTIFY stateChanged)
   Q_PROPERTY(QString headingText READ headingText NOTIFY stateChanged)
-  Q_PROPERTY(QString countText READ countText NOTIFY stateChanged)
+  Q_PROPERTY(QString searchSummary READ searchSummary NOTIFY stateChanged)
   Q_PROPERTY(QVariantList checks READ checks NOTIFY stateChanged)
   Q_PROPERTY(QVariantList searchResults READ searchResults NOTIFY stateChanged)
 
@@ -44,12 +42,12 @@ class GuideLibraryViewModel final : public QObject {
   QVariantList symptoms() const { return symptoms_; }
   int selectedSymptomIndex() const { return selected_symptom_index_; }
   QString headingText() const { return heading_text_; }
-  QString countText() const { return count_text_; }
+  /** 搜索命中的数量；没有命中时给出说明。 */
+  QString searchSummary() const { return search_summary_; }
   QVariantList checks() const { return checks_; }
   QVariantList searchResults() const { return search_results_; }
 
   Q_INVOKABLE void selectSymptom(int index);
-  Q_INVOKABLE void toggleCheck(int check_index);
   Q_INVOKABLE void activateAction(bool is_status, const QString& task_id,
                                   const QString& measurement_id);
   Q_INVOKABLE void activateSearchResult(int row);
@@ -70,8 +68,7 @@ class GuideLibraryViewModel final : public QObject {
   int selected_symptom_index_ = 0;
   QString search_text_;
   QString heading_text_;
-  QString count_text_;
+  QString search_summary_;
   QVariantList checks_;
   QVariantList search_results_;
-  QHash<int, QSet<int>> expanded_checks_;
 };

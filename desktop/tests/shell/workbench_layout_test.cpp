@@ -119,25 +119,25 @@ bool RectsEqual(const QRectF& a, const QRectF& b) {
 }
 
 void CheckRamFeedbackLayout(WorkbenchApp& workbench, QQuickWindow& window) {
-  auto* guide = workbench.guide();
-  auto* spin = guide->spin();
-  auto* guide_item = Item(window, u"guidePage"_s);
+  auto* spin = workbench.guide()->spin();
   auto* refresh = Item(window, u"deviceRefresh"_s);
   auto* apply = Item(window, u"spinApplyParams"_s);
-  auto* start = Item(window, u"spinStartButton"_s);
-  auto* plot = Item(window, u"spinWavePlot"_s);
-  guide->showSection(1);
+  // 读取和写入分别从设备页、试转页发起，各自看所在页的几何。写完参数后底部
+  // 操作行会从“写入 RAM”换成“开始试转”，这一处本来就要变，不在检查之列。
+  const std::array<std::array<QQuickItem*, 3>, 2> probes{{
+      {Item(window, u"connectionCard"_s), Item(window, u"nextStepCard"_s),
+       Item(window, u"deviceReady0"_s)},
+      {Item(window, u"spinModeBar"_s), Item(window, u"spinIqSpin"_s),
+       Item(window, u"spinWavePlot"_s)},
+  }};
+  workbench.selectTab(WorkbenchApp::SpinTab);
   spin->setMode(1);
   SettleLayout();
   for (int width : {1280, 800}) {
     window.resize(width, 800);
     SettleLayout();
-    const auto geometry = [&] {
-      return std::array<QRectF, 4>{SceneRect(guide_item), SceneRect(apply),
-                                   SceneRect(start), SceneRect(plot)};
-    };
-    const auto matches = [](const std::array<QRectF, 4>& a,
-                            const std::array<QRectF, 4>& b) {
+    const auto matches = [](const std::array<QRectF, 3>& a,
+                            const std::array<QRectF, 3>& b) {
       for (size_t i = 0; i < a.size(); ++i) {
         if (!RectsEqual(a[i], b[i])) return false;
       }
@@ -145,6 +145,13 @@ void CheckRamFeedbackLayout(WorkbenchApp& workbench, QQuickWindow& window) {
     };
     for (int step = 0; step < 2; ++step) {
       auto* action = step == 0 ? refresh : apply;
+      const auto geometry = [&] {
+        return std::array<QRectF, 3>{SceneRect(probes[step][0]),
+                                     SceneRect(probes[step][1]),
+                                     SceneRect(probes[step][2])};
+      };
+      workbench.selectTab(step == 0 ? WorkbenchApp::DeviceTab
+                                    : WorkbenchApp::SpinTab);
       if (step == 1) {
         spin->setParamDraftValue(
             u"current_bandwidth_hz"_s,
@@ -159,7 +166,7 @@ void CheckRamFeedbackLayout(WorkbenchApp& workbench, QQuickWindow& window) {
       QElapsedTimer timeout;
       timeout.start();
       const auto dump_mismatch = [&](const char* stage,
-                                     const std::array<QRectF, 4>& now) {
+                                     const std::array<QRectF, 3>& now) {
         std::fprintf(stderr,
                      "CheckRamFeedbackLayout mismatch [%s] width=%d step=%d "
                      "feedbackVisible=%d\n",
@@ -282,10 +289,11 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
                 "including ready tone and encoder_refine");
   const auto tabs = NavTabButtons(window);
   auto* banner = Item(window, u"connection"_s);
-  RequireLayout(tabs.size() == 5 && banner,
-                "navigation must use the 5 workbench controls");
+  RequireLayout(tabs.size() == 8 && banner,
+                "navigation must use the 8 workbench controls");
   constexpr int wave_tab = WorkbenchApp::WaveTab;
   constexpr int device_tab = WorkbenchApp::DeviceTab;
+  constexpr int spin_tab = WorkbenchApp::SpinTab;
   ClickItem(window, tabs[wave_tab]);
   ClickItem(window, tabs[device_tab]);
   measure("wave-roundtrip", 6000, [&] {
@@ -293,9 +301,8 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
       ClickItem(window, tabs[index]);
       RequireLayout(workbench.currentTab() == index,
                     "tab click must select its page");
-      RequireLayout(banner->property("text").toString() ==
-                        (index == wave_tab ? u"录波回放"_s : u"模拟"_s),
-                    "tab click must update the banner connection status");
+      RequireLayout(banner->property("text").toString() == u"模拟板卡"_s,
+                    "every page must keep showing the same connection");
     }
   });
   ClickItem(window, tabs[wave_tab]);
@@ -336,8 +343,7 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
         after_restore == before_channels,
         "restoring wave channel must preserve identical plot channels");
   });
-  ClickItem(window, tabs[device_tab]);
-  ClickItem(window, Item(window, u"guideTabSpin"_s));
+  ClickItem(window, tabs[spin_tab]);
   auto* spin_plot = spin->scopePlot();
   RequireLayout(spin_plot != nullptr, "spin scope controller must exist");
   measure("spin-button-clicks", 3000, [&] {
@@ -389,11 +395,10 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
     SettleLayout();
   });
   spin->setMode(1);
-  guide->showSection(0);
-  measure("guide-subtab-roundtrip", 6000, [&] {
-    for (int i : {1, 2, 0}) {
-      guide->showSection(i);
-      QCoreApplication::processEvents();
+  measure("guide-tabs-roundtrip", 6000, [&] {
+    for (int index : {int(WorkbenchApp::CalibrationTab), spin_tab,
+                      int(WorkbenchApp::DiagnoseTab), device_tab}) {
+      ClickItem(window, tabs[index]);
     }
   });
   measure("other-tabs-first-open", 6000, [&] {
@@ -440,7 +445,7 @@ void CheckPerformance(WorkbenchApp& workbench, QQuickWindow& window,
                    Qt::LeftButton, Qt::NoButton);
   });
   ClickItem(window, undo_btn);
-  ClickItem(window, tabs[device_tab]);
+  ClickItem(window, tabs[spin_tab]);
   const int rendered_font = ButtonFontPixelSize(font_probe);
   std::fprintf(stderr, "performance post-resize-font pixelSize=%d\n",
                rendered_font);
@@ -516,43 +521,42 @@ int main(int argc, char** argv) {
       return 0;
     }
 
-    auto* guide = workbench.guide();
-    auto* cal = guide->calibration();
-    auto* spin = guide->spin();
-    RequireLayout(
-        FindVisualItem(window->contentItem(), u"guideTabCalibration"_s) &&
-            FindVisualItem(window->contentItem(), u"guideTabSpin"_s) &&
-            FindVisualItem(window->contentItem(), u"guideTabDiagnose"_s) &&
-            guide->activeSection() == 0,
-        "workbench guide must initialize on Calibration with 3 tabs");
+    auto* spin = workbench.guide()->spin();
+    RequireLayout(workbench.currentTab() == WorkbenchApp::DeviceTab &&
+                      Item(*window, u"devicePage"_s)->isVisible(),
+                  "workbench must start on the device page");
     const auto tabs = NavTabButtons(*window);
-    auto* banner_connection = Item(*window, u"bannerConnection"_s);
     auto* page_nav = Item(*window, u"pageNav"_s);
     RequireLayout(
         !FindVisualItem(window->contentItem(), u"motorProfileButton"_s) &&
-            tabs.size() == 5 &&
-            workbench.tabLabels().at(WorkbenchApp::ToneTab) == u"电机音频"_s &&
-            workbench.tabLabels().at(WorkbenchApp::MotorsTab) ==
-                u"电机档案"_s &&
+            tabs.size() == 8 &&
+            workbench.tabLabels().at(WorkbenchApp::ToneTab) == u"音频"_s &&
+            workbench.tabLabels().at(WorkbenchApp::MotorsTab) == u"档案"_s &&
             workbench.tone() == nullptr && workbench.wave() == nullptr &&
             workbench.motorProfiles() == nullptr &&
             workbench.appearanceEditor() == nullptr,
         "audio and motor profiles must have dedicated tabs without building "
         "lazy subpages up front");
-    const auto verifyBannerTabsFit = [&](bool expect_connection_visible) {
+    // 顶栏的连接、输出和急停，以及左侧全部导航项，任何宽度下都不能被挤掉。
+    const auto verifyShellFits = [&] {
       SettleLayout();
-      RequireLayout(banner_connection->isVisible() == expect_connection_visible,
-                    "banner connection indicator must hide below 760px width");
-      const qreal nav_right =
-          page_nav->mapToScene(QPointF(page_nav->width(), 0.0)).x();
+      const qreal width = window->contentItem()->width();
+      qreal right = 0.0;
+      for (const auto& name :
+           {u"bannerConnection"_s, u"readingOutput"_s, u"emergencyStop"_s}) {
+        const auto rect = SceneRect(Item(*window, name));
+        RequireLayout(Item(*window, name)->isVisible() && rect.x() >= right &&
+                          rect.right() <= width,
+                      "top bar must keep connection, output and estop visible");
+        right = rect.right();
+      }
       for (auto* tab_btn : tabs) {
-        const qreal tab_right =
-            tab_btn->mapToScene(QPointF(tab_btn->width(), 0.0)).x();
-        RequireLayout(tab_right <= nav_right + 1.0,
-                      "top-level navigation tabs must fit inside banner bar");
+        RequireLayout(
+            SceneRect(tab_btn).bottom() <= SceneRect(page_nav).bottom() + 1.0,
+            "navigation must fit inside the window height");
       }
     };
-    verifyBannerTabsFit(true);
+    verifyShellFits();
 
     auto quiet = workbench.session().simulatedReply(u"status"_s);
     auto active = quiet;
@@ -572,13 +576,10 @@ int main(int argc, char** argv) {
     workbench.showTone();
     SettleLayout();
     auto* tone = Item(*window, u"tonePage"_s);
-    auto* device_strip = Item(*window, u"deviceStrip"_s);
     auto* play = Item(*window, u"tonePlay"_s);
     auto* stop = Item(*window, u"toneStop"_s);
-    RequireLayout(tone && tone->isVisible() && device_strip &&
-                      device_strip->isVisible() && play && stop &&
-                      workbench.tone() != nullptr,
-                  "audio page must share the active device strip");
+    RequireLayout(tone->isVisible() && workbench.tone() != nullptr,
+                  "audio page must open on its tab");
     auto waitCond = [](auto pred) {
       QElapsedTimer clock;
       clock.start();
@@ -604,30 +605,16 @@ int main(int argc, char** argv) {
         "audio status and readiness queries must finish before the next "
         "operation");
 
-    workbench.selectTab(WorkbenchApp::DeviceTab);
-    SettleLayout();
-    RequireLayout(device_strip->isVisible(),
-                  "the same device strip must remain on the device page");
     window->resize(640, 480);
-    verifyBannerTabsFit(false);
+    verifyShellFits();
 
-    auto* serial_controls = Item(*window, u"deviceSerialControls"_s);
-    RequireLayout(serial_controls != nullptr,
-                  "serial connection controls must exist");
     const QList<QSize> sizes{{1280, 800}, {800, 500}, {1024, 640}, {1440, 810}};
-    // 只显示真实连接控件行以覆盖高度预算；数据源仍是模型，不打开串口。
-    for (const bool with_serial_controls : {false, true}) {
-      const QString suffix = with_serial_controls ? u"-serial"_s : QString{};
+    {
       for (const auto size : sizes) {
-        guide->showSection(1);
-        serial_controls->setVisible(with_serial_controls);
+        workbench.selectTab(WorkbenchApp::SpinTab);
         window->resize(size);
         SettleLayout();
-        RequireLayout(
-            device_strip->property("narrowStrip").toBool() ==
-                (size.width() < 900),
-            "device strip must wrap only below the logical breakpoint");
-        const bool wide = size.width() >= 1080;
+        const bool wide = size.width() >= 1040;
         const bool tall = size.height() >= 760;
         auto* spin_root = Item(*window, u"guideSpinPanel"_s);
         for (const auto& mode : {std::pair<int, QString>{0, u"Open"_s},
@@ -643,8 +630,7 @@ int main(int argc, char** argv) {
             auto* control = Item(*window, u"spinControlCard"_s);
             auto* scope = Item(*window, u"spinScopePane"_s);
             auto* imp_start = Item(*window, u"spinStartButton"_s);
-            auto* imp_stop = Item(*window, u"spinEstopButton"_s);
-            RequireLayout(control && scope && imp_start && imp_stop,
+            RequireLayout(control && scope && imp_start,
                           "impedance layout widgets must exist");
             if (wide) {
               RequireLayout(control->mapToScene(QPointF{}).x() <
@@ -664,8 +650,7 @@ int main(int argc, char** argv) {
           auto* control = Item(*window, u"spinControlCard"_s);
           auto* scope = Item(*window, u"spinScopePane"_s);
           auto* start_btn = Item(*window, u"spinStartButton"_s);
-          auto* estop_btn = Item(*window, u"spinEstopButton"_s);
-          RequireLayout(control && scope && start_btn && estop_btn,
+          RequireLayout(control && scope && start_btn,
                         "spin layout widgets must exist");
           if (wide) {
             RequireLayout(
@@ -674,15 +659,11 @@ int main(int argc, char** argv) {
                 "wide spin page must arrange control card beside scope pane");
             if (tall) {
               RequireLayout(
-                  start_btn->mapToItem(spin_root,
-                                       QPointF(0, start_btn->height()))
-                              .y() <= spin_root->height() + 2.0 &&
-                      estop_btn
-                              ->mapToItem(spin_root,
-                                          QPointF(0, estop_btn->height()))
-                              .y() <= spin_root->height() + 2.0,
-                  "start and estop must stay visible inside wide tall spin "
-                  "panel");
+                  start_btn
+                          ->mapToItem(spin_root,
+                                      QPointF(0, start_btn->height()))
+                          .y() <= spin_root->height() + 2.0,
+                  "start must stay visible inside wide tall spin panel");
             }
           } else {
             RequireLayout(
@@ -712,16 +693,15 @@ int main(int argc, char** argv) {
           };
           check_inputs(spin_root);
           if (argc > 1) {
-            const auto file =
-                QString::fromLocal8Bit(argv[1]) +
-                u"/qt-%1%2-%3x%4.png"_s.arg(mode.second.toLower(), suffix)
-                    .arg(size.width())
-                    .arg(size.height());
+            const auto file = QString::fromLocal8Bit(argv[1]) +
+                              u"/qt-%1-%2x%3.png"_s.arg(mode.second.toLower())
+                                  .arg(size.width())
+                                  .arg(size.height());
             RequireLayout(window->grabWindow().save(file),
                           "cannot save workbench layout screenshot");
           }
         }
-        guide->showSection(2);
+        workbench.selectTab(WorkbenchApp::DiagnoseTab);
         SettleLayout();
         auto* index = Item(*window, u"guideGroups"_s);
         auto* steps = Item(*window, u"guideDiagnoseChecks"_s);
@@ -732,16 +712,12 @@ int main(int argc, char** argv) {
         if (argc > 1) {
           RequireLayout(window->grabWindow().save(
                             QString::fromLocal8Bit(argv[1]) +
-                            u"/qt-diagnose%1-%2x%3.png"_s.arg(suffix)
-                                .arg(size.width())
+                            u"/qt-diagnose-%1x%2.png"_s.arg(size.width())
                                 .arg(size.height())),
                         "cannot save diagnostic layout screenshot");
         }
       }
     }
-    serial_controls->setVisible(false);
-
-    guide->showSection(2);
     window->resize(700, 500);
     SettleLayout();
     {
@@ -792,7 +768,6 @@ int main(int argc, char** argv) {
         "workbench must keep 640x480 when switching back to device tab");
     wave->setAnalysisModeIndex(0);
     SettleLayout();
-    Q_UNUSED(cal);
     RequireLayout(qmlWarnings == 0,
                   "layout test emitted unexpected QML warnings");
   }

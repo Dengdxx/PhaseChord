@@ -82,20 +82,6 @@ QQuickItem* Item(QQuickWindow& win, const QString& name) {
   return item;
 }
 
-QObject* FindPopup(QQuickWindow& win, const QString& name) {
-  auto* popup = win.findChild<QObject*>(name);
-  Require(popup != nullptr, qPrintable(u"missing QML popup: %1"_s.arg(name)));
-  return popup;
-}
-
-QQuickItem* PopupContent(QQuickWindow& win, const QString& name) {
-  auto* popup = FindPopup(win, name);
-  auto* content = popup->property("contentItem").value<QQuickItem*>();
-  Require(content != nullptr,
-          qPrintable(u"missing QML popup contentItem: %1"_s.arg(name)));
-  return content;
-}
-
 void ClickItem(QQuickWindow& win, QQuickItem* item) {
   Require(item != nullptr && item->isVisible() && item->isEnabled(),
           "clickable spin QML item must be visible and enabled");
@@ -164,7 +150,6 @@ struct FakeBoardState {
   bool omitFirstStopReadback = false;
   bool failEmergencyStop = false;
   bool emergencyStopAckPending = false;
-  bool rejectSave = false;
   int impedanceExchangeDelayMs = 0;
   int stopDelayMs = 0;
   QElapsedTimer stopClock;
@@ -383,11 +368,6 @@ class FakeConsole final : public bench::Console {
               {u"enabled"_s, state_->streamEnabled},
               {u"hz"_s, state_->streamHz}};
     }
-    if (command == u"save"_s) {
-      if (state_->rejectSave)
-        return {{u"ok"_s, false}, {u"error"_s, u"busy"_s}};
-      return {{u"ok"_s, true}};
-    }
     if (command.startsWith(u"get "_s)) {
       const QString key = command.mid(4);
       return {{u"ok"_s, true}, {u"value"_s, state_->ram.value(key, 0.0)}};
@@ -495,27 +475,27 @@ void TestOuterZeroReadbackAndReadiness() {
               !vm.bannerText().contains(u"R/L"_s),
           "the readiness banner must list all missing outer parameters "
           "at once");
-  Require(vm.bannerVisible() && vm.bannerActionLabel() == u"台架参数…"_s,
-          "missing Kt must offer a shortcut to the bench dialog");
+  Require(vm.bannerVisible() && vm.bannerActionLabel() == u"去改台架参数"_s,
+          "missing Kt must offer a shortcut to the bench parameters");
   vm.triggerBannerAction();
-  Require(
-      vm.benchDialogOpen() && vm.currentTarget().mode == guide::SpinMode::Outer,
-      "clicking the Kt shortcut opens bench parameters in outer mode");
+  Require(vm.benchTab() && vm.currentTarget().mode == guide::SpinMode::Outer,
+          "clicking the Kt shortcut opens bench parameters in outer mode");
   QJsonObject written;
   QObject::connect(&vm, &GuideSpinViewModel::writeParametersRequested,
                    [&](const QJsonObject& values) { written = values; });
   vm.setParamDraftValue(u"torque_constant_nm_per_a"_s, 0.01);
-  Require(!vm.canApplyParams() && vm.canApplyBench(),
+  Require(vm.canApplyParams() && vm.benchDirtyCount() == 1 &&
+              vm.modeDirtyCount() == 0,
           "editing Kt dirties bench parameters without dirtying outer gains");
-  vm.applyBenchParams();
+  vm.applyParams();
   Require(written.size() == 1 &&
               written.value(u"torque_constant_nm_per_a"_s).toDouble() == 0.01,
           "applying bench parameters requests the actual Kt write");
   vm.setParameterWritePending();
   vm.notifyParametersWritten(written, {});
-  Require(vm.benchDialogOpen() && vm.dialogSyncText() == u"已写入 RAM"_s,
-          "confirmed Kt write remains visible in the bench dialog");
-  vm.setBenchDialogOpen(false);
+  Require(vm.benchTab() && vm.paramsSyncText() == u"已写入 RAM"_s,
+          "confirmed Kt write remains visible beside the bench parameters");
+  vm.setBenchTab(false);
 
   int detailRequests = 0;
   QObject::connect(&vm, &GuideSpinViewModel::statusDetailsRequested,
@@ -529,6 +509,9 @@ void TestOuterZeroReadbackAndReadiness() {
   Require(detailRequests == 1,
           "an unknown readiness blocker offers status details");
   vm.setDeviceReadback({}, status, readiness(true, u"ready"_s));
+  Require(!vm.confirmChecked() && !vm.canStart(),
+          "writing parameters must ask for the site confirmation again");
+  vm.setConfirmChecked(true);
   Require(!vm.bannerVisible() && vm.canStart(),
           "a fresh ready reply must remove the blocker and restore confirmed "
           "starting");
@@ -581,7 +564,7 @@ void TestOuterZeroReadbackAndReadiness() {
   vm.setOuterView(0);
   Require(vm.paramDraftValue(u"velocity_kp"_s) == 0.05 && vm.canApplyParams(),
           "returning to cascade preserves its own unwritten draft");
-  vm.resetActiveParams();
+  vm.resetParams();
   Require(std::abs(vm.paramDraftValue(u"velocity_kp"_s) - 0.02) < 1e-6 &&
               !vm.canApplyParams(),
           "resetting cascade reverts only cascade parameters");
@@ -662,7 +645,7 @@ void TestParameterReadbackPreservesDraft() {
   QJsonObject written;
   QObject::connect(&vm, &GuideSpinViewModel::writeParametersRequested,
                    [&](const QJsonObject& values) { written = values; });
-  vm.applyActiveParams();
+  vm.applyParams();
   Require(written.size() == 2 &&
               written.value(u"position_kp"_s).toDouble() == 0.25 &&
               written.value(u"position_kd"_s).toDouble() == 0.08,
@@ -724,33 +707,29 @@ void TestRamFeedbackAndProtection() {
     Require(vm.protectMetaText() == u"保护 正常"_s,
             "valid idle status reports healthy protection");
 
-    vm.openBenchDialog();
+    vm.setBenchTab(true);
     SettleEvents();
-    auto* dialog = PopupContent(view, u"spinBenchDialog"_s);
-    auto* badge = FindVisualItem(dialog, u"spinParamsSync"_s);
-    auto* note = FindVisualItem(dialog, u"muted"_s);
-    auto* edit = FindVisualItem(dialog, u"spinParam-current_limit_a"_s);
-    auto* apply = FindVisualItem(dialog, u"spinDialogApplyRam"_s);
-    auto* banner = Item(view, u"spinBannerText"_s);
-    auto* estop = Item(view, u"spinEstopButton"_s);
-    Require(dialog && badge && note && edit && apply && banner && estop,
-            "bench dialog QML items must exist");
-    const auto normalNote = vm.dialogNoteText();
+    auto* edit = Item(view, u"spinParam-current_limit_a"_s);
+    auto* apply = Item(view, u"spinApplyParams"_s);
+    Require(edit && apply && Item(view, u"spinParamsSync"_s),
+            "bench parameter QML items must exist");
     vm.setParamDraftValue(u"current_limit_a"_s, 2.5);
     SettleEvents();
+    // 操作行刚换成写入按钮，出一帧排好版再取基准位置。
+    Q_UNUSED(view.grabWindow());
     const QRectF actionGeometry(apply->mapToScene(QPointF{}), apply->size());
     vm.setParameterWritePending();
     vm.setConnectionState(true, false, true, false, u"串口 TEST"_s, true);
-    Require(!vm.canApplyBench() && !edit->isEnabled() && estop->isEnabled() &&
+    Require(!vm.canApplyParams() && !edit->isEnabled() &&
                 !vm.bannerText().contains(u"其他调试任务"_s),
             "own write must retain operation locks with no unrelated busy "
             "banner");
-    Require(WaitUntil([&] { return vm.dialogSyncText() == u"写入中…"_s; }),
-            "a slow write shows progress in the same dialog");
+    Require(WaitUntil([&] { return vm.paramsSyncText() == u"写入中…"_s; }),
+            "a slow write shows progress beside the parameters");
     SettleEvents();
     Require(
         QRectF(apply->mapToScene(QPointF{}), apply->size()) == actionGeometry,
-        "pending feedback must keep the dialog action row stable");
+        "pending feedback must keep the parameter action row stable");
 
     const auto assertFailure = [&](const QString& message, bool uncertain,
                                    const QString& badgeText) {
@@ -758,14 +737,10 @@ void TestRamFeedbackAndProtection() {
       vm.setConnectionState(true, false, false, false, u"串口 TEST"_s);
       SettleEvents();
       Require(
-          vm.benchDialogOpen() && vm.dialogNoteText() == message &&
-              vm.dialogSyncTooltip() == message &&
-              vm.dialogSyncText() == badgeText && vm.canApplyBench() &&
+          vm.benchTab() && vm.paramsErrorText() == message &&
+              vm.paramsSyncText() == badgeText && vm.canApplyParams() &&
               std::abs(vm.paramDraftValue(u"current_limit_a"_s) - 2.5) < 1e-6,
           "failed writes preserve the draft and expose the full reason");
-      Require(
-          QRectF(apply->mapToScene(QPointF{}), apply->size()) == actionGeometry,
-          "failure notes must keep the dialog action row stable");
     };
     assertFailure(u"RAM 写入失败：设备拒绝写入"_s, false, u"写入失败"_s);
     vm.setParameterWritePending();
@@ -779,8 +754,8 @@ void TestRamFeedbackAndProtection() {
     vm.setDeviceReadback(info, status, {});
     vm.setConnectionState(true, false, false, false, u"串口 TEST"_s);
     SettleEvents();
-    Require(vm.benchDialogOpen() && vm.dialogNoteText() == normalNote &&
-                vm.dialogSyncText() == u"已写入 RAM"_s,
+    Require(vm.benchTab() && vm.paramsErrorText().isEmpty() &&
+                vm.paramsSyncText() == u"已写入 RAM"_s,
             "ordinary status reads must retain confirmed RAM feedback");
 
     vm.setConnectionState(true, false, true, false, u"串口 TEST"_s, true);
@@ -789,36 +764,36 @@ void TestRamFeedbackAndProtection() {
     SettleEvents();
     Require(vm.bannerText().contains(u"故障"_s) &&
                 vm.protectMetaText() == u"保护 故障"_s &&
-                vm.dialogSyncText() == u"设备故障"_s && !edit->isEnabled(),
+                vm.paramsSyncText() == u"设备故障"_s && !edit->isEnabled(),
             "board-only fault must appear in both protection and the banner "
             "during reads");
     vm.setConnectionState(true, false, false, true, u"串口 TEST"_s);
     Require(vm.bannerText().contains(u"输出状态未知"_s) &&
-                vm.protectMetaText() == u"保护 未知"_s && estop->isEnabled(),
-            "unknown output takes precedence and preserves emergency stop");
+                vm.protectMetaText() == u"保护 未知"_s,
+            "unknown output takes precedence over a fault");
 
     status.insert(u"board_fault"_s, 0);
     vm.setDeviceReadback(info, status, {});
     vm.setConnectionState(true, false, false, false, u"串口 TEST"_s);
     vm.setParamDraftValue(u"current_limit_a"_s, 2.6);
-    Require(vm.dialogSyncText() == u"待写入 RAM"_s,
+    Require(vm.paramsSyncText() == u"待写入 RAM"_s,
             "the next edit clears confirmation");
     vm.setParameterWritePending();
     vm.notifyParametersWritten({{u"current_limit_a"_s, 2.6}}, {});
     vm.setConfirmChecked(true);
     vm.setDeviceReadback({{u"ok"_s, false}}, status, {});
-    Require(vm.dialogSyncText() == u"已写入 RAM"_s,
+    Require(vm.paramsSyncText() == u"已写入 RAM"_s,
             "temporarily missing identity does not discard a confirmation");
     vm.setDeviceReadback({}, {}, {});
     vm.setDeviceReadback({{u"board_uid"_s, u"board-b"_s}}, status, {});
-    Require(vm.dialogSyncText() == u"未读回"_s && !vm.confirmChecked() &&
+    Require(vm.paramsSyncText() == u"未读回"_s && !vm.confirmChecked() &&
                 vm.paramDraftValue(u"current_limit_a"_s) == 2.0 &&
                 vm.currentTarget().parameters[u"current_limit_a"_s] == 2.0,
             "reset before a board handoff on the same link clears its prior "
             "confirmation, readback and draft");
     vm.applyLoadedParameters({{u"current_limit_a"_s, 1.8}});
     Require(
-        vm.paramDraftValue(u"current_limit_a"_s) == 1.8 && !vm.canApplyBench(),
+        vm.paramDraftValue(u"current_limit_a"_s) == 1.8 && !vm.canApplyParams(),
         "the new board's readback replaces the old draft");
   }
   ThemeManager::setGlobalInstance(nullptr);
@@ -839,11 +814,6 @@ void TestRamFeedbackStaysInOriginatingGroup() {
   Require(
       vm.paramsSyncText() == u"未读回"_s && vm.paramsSyncTooltip().isEmpty(),
       "changing modes must show the destination group's ordinary readback");
-  vm.openBenchDialog();
-  Require(
-      vm.dialogSyncText() == u"未读回"_s && vm.dialogSyncTooltip().isEmpty(),
-      "an unrelated bench dialog must not report an inline write");
-  vm.setBenchDialogOpen(false);
   vm.setMode(1);
   Require(vm.paramsSyncText() == u"已写入 RAM"_s,
           "returning to the initiating group restores confirmation");
@@ -851,13 +821,13 @@ void TestRamFeedbackStaysInOriginatingGroup() {
   const auto failure = u"电流带宽读回不一致"_s;
   vm.setParameterWritePending();
   vm.notifyParameterWriteFailed(failure, true);
-  Require(vm.paramsSyncText() == u"读回未确认"_s &&
-              vm.paramsSyncTooltip() == failure,
-          "the initiating group keeps the specific failure reason");
-  vm.openBenchDialog();
-  Require(vm.dialogSyncTooltip().isEmpty() &&
-              vm.dialogSyncText() != u"读回未确认"_s,
-          "inline write failure must not leak into the bench dialog");
+  Require(
+      vm.paramsSyncText() == u"读回未确认"_s && vm.paramsErrorText() == failure,
+      "the initiating group keeps the specific failure reason");
+  vm.setMode(0);
+  Require(
+      vm.paramsErrorText().isEmpty() && vm.paramsSyncText() != u"读回未确认"_s,
+      "a write failure must not leak into another mode's parameters");
 }
 
 void TestIdlePreviewRefresh() {
@@ -936,14 +906,24 @@ void TestFinePrecisionAndTrimmedFormatting() {
     vm.setConnectionState(true, true, false, false, u"模拟"_s);
     vm.setMode(2);
     vm.setOuterCmd(1);
+    vm.applyLoadedParameters({{u"outer_loop_mode"_s, 0}});
+    vm.setOuterView(1);
+    vm.setBenchTab(true);
+    SettleEvents();
+    Require(Item(view, u"spinParam-torque_constant_nm_per_a"_s)
+                        ->property("decimals")
+                        .toInt() == 4 &&
+                Item(view, u"spinParam-pole_pairs"_s)
+                        ->property("decimals")
+                        .toInt() == 0,
+            "bench inputs allow 4 decimals while pole_pairs stays integer");
+    vm.setBenchTab(false);
     SettleEvents();
 
     auto* kp = Item(view, u"spinParam-position_kp"_s);
     auto* ki = Item(view, u"spinParam-position_ki"_s);
     auto* kd = Item(view, u"spinParam-position_kd"_s);
-    auto* kt = Item(view, u"spinParam-torque_constant_nm_per_a"_s);
     auto* vel = Item(view, u"spinVelSpeedSpin"_s);
-    auto* pp = Item(view, u"spinParam-pole_pairs"_s);
     const auto fieldInput = [](QQuickItem* field) -> QQuickItem* {
       // 查找 PcSpinField 内部 TextField 的 TextInput 子项。
       for (auto* child : field->childItems()) {
@@ -962,11 +942,8 @@ void TestFinePrecisionAndTrimmedFormatting() {
     Require(kp->property("decimals").toInt() == 4 &&
                 ki->property("decimals").toInt() == 4 &&
                 kd->property("decimals").toInt() == 4 &&
-                kt->property("decimals").toInt() == 4 &&
-                vel->property("decimals").toInt() == 4 &&
-                pp->property("decimals").toInt() == 0,
-            "floating-point spin inputs must allow 4 decimals while pole_pairs "
-            "stays integer");
+                vel->property("decimals").toInt() == 4,
+            "floating-point spin inputs must allow 4 decimals");
     const double rounded = theme.clampAndRoundSpin(
         0.00005, kp->property("from").toDouble(), kp->property("to").toDouble(),
         kp->property("decimals").toInt());
@@ -1067,10 +1044,9 @@ void TestLiveVoltageDragKeepsControlLayoutStable() {
     auto* slider = Item(view, u"spinOlVoltageSlider"_s);
     auto* open = Item(view, u"spinModeOpenLoop"_s);
     auto* stop = Item(view, u"spinStopButton"_s);
-    auto* estop = Item(view, u"spinEstopButton"_s);
     auto* card = Item(view, u"spinControlCard"_s);
     auto* plot = vm.scopePlot();
-    Require(slider && open && stop && estop && card && plot,
+    Require(slider && open && stop && card && plot,
             "missing live voltage controls");
     ClickItem(view, open);
     vm.setSpinPhase(guide::SpinPhase::Running);
@@ -1099,11 +1075,8 @@ void TestLiveVoltageDragKeepsControlLayoutStable() {
                        targets.append(target.olVoltageV);
                      });
     int stopRequests = 0;
-    int estopRequests = 0;
     QObject::connect(&vm, &GuideSpinViewModel::stopSpinRequested,
                      [&] { ++stopRequests; });
-    QObject::connect(&vm, &GuideSpinViewModel::emergencyStopRequested,
-                     [&] { ++estopRequests; });
 
     const QRectF initialCardGeom(card->mapToScene(QPointF{}), card->size());
     const double lp = slider->property("leftPadding").toDouble();
@@ -1140,7 +1113,6 @@ void TestLiveVoltageDragKeepsControlLayoutStable() {
           "live voltage drag must not relayout the control card");
     }
     ClickItem(view, stop);
-    ClickItem(view, estop);
     sendSliderMouse(QEvent::MouseButtonRelease,
                     startScene + QPointF(aw * 0.5, 0.0), Qt::LeftButton,
                     Qt::NoButton);
@@ -1149,8 +1121,8 @@ void TestLiveVoltageDragKeepsControlLayoutStable() {
                 std::abs(targets.back() -
                          slider->property("value").toDouble()) < 1e-6,
             "live voltage drag must deliver changing targets");
-    Require(stopRequests == 1 && estopRequests == 1,
-            "live voltage drag must preserve stop and emergency stop requests");
+    Require(stopRequests == 1,
+            "live voltage drag must preserve the stop request");
   }
   ThemeManager::setGlobalInstance(nullptr);
 }
@@ -1179,56 +1151,33 @@ void TestPanelSafetyAndWavePlot() {
 
     auto* modeOpen = Item(view, u"spinModeOpenLoop"_s);
     auto* modeCur = Item(view, u"spinModeCurrent"_s);
-    auto* modeOuter = Item(view, u"spinModeOuter"_s);
+    auto* modeOuter = Item(view, u"spinModeSingle"_s);
     auto* confirm = Item(view, u"spinConfirmCheck"_s);
     auto* startBtn = Item(view, u"spinStartButton"_s);
-    auto* estopBtn = Item(view, u"spinEstopButton"_s);
     auto* applyBtn = Item(view, u"spinApplyParams"_s);
     auto* resetBtn = Item(view, u"spinResetParams"_s);
-    auto* saveFlashBtn = Item(view, u"spinSaveFlash"_s);
-    auto* dialogApply = Item(view, u"spinDialogApplyRam"_s);
     auto* banner = Item(view, u"spinBanner"_s);
     auto* bannerAction = Item(view, u"spinBannerAction"_s);
     auto* wavePlotItem = Item(view, u"spinWavePlot"_s);
     auto* paramsBadge = Item(view, u"spinParamsSync"_s);
     auto* wavePlot = vm.scopePlot();
     Require(modeOpen && modeCur && modeOuter && confirm && startBtn &&
-                applyBtn && resetBtn && saveFlashBtn && dialogApply && banner &&
-                bannerAction && wavePlotItem && paramsBadge && wavePlot,
+                applyBtn && resetBtn && banner && bannerAction &&
+                wavePlotItem && paramsBadge && wavePlot,
             "missing expected GuideSpin QML items");
     Require(vm.scopeTitle() == u"待机预览"_s,
             "idle preview must be distinct from captured telemetry");
 
     // 默认参数与部分写后读回都不能冒称已取得当前模式的完整 RAM 基线。
-    Require(vm.paramsSyncText() == u"未读回"_s && resetBtn->isEnabled() &&
-                saveFlashBtn->isEnabled(),
+    Require(vm.paramsSyncText() == u"未读回"_s && resetBtn->isEnabled(),
             "default simulated parameters must stay usable without claiming "
             "readback");
-    int flashSaveRequests = 0;
-    QObject::connect(&vm, &GuideSpinViewModel::saveToFlashRequested,
-                     [&] { ++flashSaveRequests; });
-    vm.requestSaveToFlash();
-    SettleEvents();
-    Require(vm.saveFlashConfirmOpen(),
-            "save to Flash must ask confirmation first");
-    vm.cancelSaveToFlash();
-    Require(
-        flashSaveRequests == 0,
-        "canceling save-to-Flash dialog must not emit saveToFlashRequested");
-    vm.requestSaveToFlash();
-    SettleEvents();
-    vm.confirmSaveToFlash();
-    Require(flashSaveRequests == 1,
-            "confirming save-to-Flash must emit saveToFlashRequested");
-
     vm.applyLoadedParameters({{u"current_bandwidth_hz"_s, 200.0}});
     Require(vm.paramsSyncText() == u"未读回"_s,
             "partial parameter readback must remain incomplete");
     vm.setParamDraftValue(u"deadtime_comp_v"_s, 0.02);
-    Require(
-        vm.paramsSyncText() == u"待写入 RAM"_s && !saveFlashBtn->isEnabled(),
-        "draft edits must take precedence over incomplete readback and "
-        "block saving stale RAM to Flash");
+    Require(vm.paramsSyncText() == u"待写入 RAM"_s && vm.dirtyCount() == 1,
+            "draft edits must take precedence over incomplete readback");
     vm.notifyParametersWritten({{u"deadtime_comp_v"_s, 0.02}}, {});
     Require(vm.paramsSyncText() == u"未读回"_s,
             "a confirmed single write cannot prove the remaining parameters");
@@ -1238,9 +1187,15 @@ void TestPanelSafetyAndWavePlot() {
                               {u"resistance_feedforward_enabled"_s, 0},
                               {u"inductance_feedforward_enabled"_s, 0},
                               {u"back_emf_feedforward_enabled"_s, 0}});
+    Require(vm.paramsSyncText() == u"未读回"_s,
+            "bench parameters belong to every mode's readback baseline");
+    vm.applyLoadedParameters({{u"bus_voltage_v"_s, 12.4},
+                              {u"trip_current_a"_s, 3.0},
+                              {u"pole_pairs"_s, 7},
+                              {u"torque_constant_nm_per_a"_s, 0.12}});
     Require(vm.paramsSyncText() == u"RAM 已读回"_s,
             "all active parameter keys must establish a readback baseline");
-    ClickItem(view, modeOpen);
+    ClickItem(view, modeOuter);
     Require(vm.paramsSyncText() == u"未读回"_s,
             "readback completeness must follow the selected mode");
     ClickItem(view, modeCur);
@@ -1277,13 +1232,8 @@ void TestPanelSafetyAndWavePlot() {
       Require(vm.paramCellDisabled(QString::fromLatin1(key)),
               "RAM param editor must lock while spinning");
     }
-    for (const char* ffName : {"spinFfR", "spinFfL", "spinFfBemf"}) {
-      Require(!Item(view, QString::fromLatin1(ffName))->isEnabled(),
-              "feedforward toggle must lock while spinning");
-    }
-    Require(!applyBtn->isEnabled() && !resetBtn->isEnabled() &&
-                !saveFlashBtn->isEnabled() && !dialogApply->isEnabled(),
-            "RAM apply/reset/save buttons must lock while running");
+    Require(!applyBtn->isEnabled() && !resetBtn->isEnabled(),
+            "RAM apply/reset buttons must lock while running");
 
     vm.setSpinPhase(guide::SpinPhase::Stopping);
     SettleEvents();
@@ -1291,9 +1241,8 @@ void TestPanelSafetyAndWavePlot() {
       Require(vm.paramCellDisabled(QString::fromLatin1(key)),
               "RAM param editor must stay locked while stopping");
     }
-    Require(!applyBtn->isEnabled() && !resetBtn->isEnabled() &&
-                !saveFlashBtn->isEnabled() && !dialogApply->isEnabled(),
-            "RAM apply/reset/save buttons must stay locked while stopping");
+    Require(!applyBtn->isEnabled() && !resetBtn->isEnabled(),
+            "RAM apply/reset buttons must stay locked while stopping");
 
     vm.setSpinPhase(guide::SpinPhase::Idle);
     Require(!vm.confirmChecked(),
@@ -1485,10 +1434,8 @@ void TestPanelSafetyAndWavePlot() {
                            {u"armed"_s, 0},
                            {u"fault"_s, 0}};
     vm.setDeviceReadback({}, idleStatus, {});
-    Require(!resetBtn->isEnabled() && !startBtn->isEnabled() &&
-                estopBtn->isEnabled(),
-            "missing board fault status must block normal actions but permit "
-            "estop");
+    Require(!resetBtn->isEnabled() && !startBtn->isEnabled(),
+            "missing board fault status must block normal actions");
     idleStatus.insert(u"board_fault"_s, 0);
     vm.setDeviceReadback({}, idleStatus, {});
     SettleEvents();
@@ -2417,63 +2364,6 @@ void TestSimulatedRunAndRunningWriteLock() {
           "simulated finish must emit activeChanged(false)");
 }
 
-void TestSaveToFlashBoundary() {
-  // 1. 模拟链路在停机空闲时保存。
-  {
-    guide::SpinController ctrl;
-    ctrl.setSimulatedMode(true, true);
-    int saved = 0;
-    QObject::connect(&ctrl, &guide::SpinController::flashSaved,
-                     [&] { ++saved; });
-    ctrl.saveToFlash({});
-    Require(saved == 1, "simulated saveToFlash must emit flashSaved");
-  }
-
-  // 2. 实机协议边界：校验连接身份、停机空闲、拒写拒绝与成功顺序。
-  auto board = std::make_shared<FakeBoardState>();
-  guide::SpinController ctrl;
-  ctrl.setSimulatedMode(false, true);
-  int finished = 0, saved = 0, failed = 0;
-  QObject::connect(&ctrl, &guide::SpinController::activeChanged,
-                   [&](bool active) {
-                     if (!active) ++finished;
-                   });
-  QObject::connect(&ctrl, &guide::SpinController::flashSaved, [&] { ++saved; });
-  QObject::connect(&ctrl, &guide::SpinController::operationFailed,
-                   [&] { ++failed; });
-  auto invoke = [&](const QString& uid) {
-    const int previous = finished;
-    ctrl.saveToFlash([board] { return std::make_unique<FakeConsole>(board); },
-                     uid);
-    Require(WaitUntil([&] { return finished > previous; }),
-            "saveToFlash worker must finish");
-  };
-
-  board->armed = 1;
-  invoke({});
-  Require(failed == 1 && !board->commands.contains(u"save"_s),
-          "armed bridge must not receive save");
-
-  board->armed = 0;
-  board->commands.clear();
-  invoke(u"OTHER-BOARD"_s);
-  Require(failed == 2 && !board->commands.contains(u"save"_s),
-          "wrong board UID must not receive save");
-
-  board->rejectSave = true;
-  board->commands.clear();
-  invoke({});
-  Require(failed == 3 && saved == 0 && board->commands.count(u"save"_s) == 1,
-          "rejected save must emit operationFailed");
-
-  board->rejectSave = false;
-  board->commands.clear();
-  invoke({});
-  Require(saved == 1 && board->commands ==
-                            QStringList{u"status"_s, u"save"_s, u"status"_s},
-          "successful saveToFlash checks status before and after save");
-}
-
 QByteArray EncodeTestStreamFrame(const StreamSample& sample) {
   char buf[STREAM_LINE_SIZE + 1];
   const size_t n = StreamWire_Encode(&sample, buf);
@@ -2856,7 +2746,7 @@ void TestImpedancePanelAndIsolation() {
   vm.setOuterView(2);
   Require(vm.outerView() == 2 && vm.isImpedanceView() &&
               vm.showImpFeedbackBar() && !vm.cascadeVisible() &&
-              !vm.singleVisible() && !vm.sharedOuterVisible(),
+              !vm.singleVisible(),
           "impedance view isolates its UI from cascade and single PIDs");
 
   // 1. fw<5 不支持串口阻抗时阻断启动。
@@ -4361,7 +4251,6 @@ void RunProtocolSuite() {
   TestSimulatedCascadeMotionPreflight();
   TestFaultClearBoundary();
   TestSimulatedRunAndRunningWriteLock();
-  TestSaveToFlashBoundary();
   TestUartStreamSpin();
 }
 

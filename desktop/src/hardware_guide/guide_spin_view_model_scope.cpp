@@ -1022,8 +1022,7 @@ void GuideSpinViewModel::refreshIdleStatus() {
         link_text_, encoderValid() ? u"编码有效"_s : u"无编码"_s);
   }
   if (!isBusy() && phase_ == guide::SpinPhase::Idle) {
-    if (!write_confirmed_ && !write_message_.isEmpty() &&
-        inlineWriteFeedback(activeParamKeys())) {
+    if (!write_confirmed_ && !write_message_.isEmpty() && writeFeedbackHere()) {
       progress_text_ = write_message_;
       return;
     }

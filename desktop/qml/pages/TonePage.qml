@@ -4,11 +4,14 @@ import QtQuick.Controls.Basic as T
 import QtQuick.Layouts
 import PhaseChord
 
+// 音频页：左边看预算、定参数、点音阶，右边是通道、提示音和长音频流。
 Item {
     id: root
     objectName: "tonePage"
     property ThemeManager theme: PcTheme
     required property ToneViewModel viewModel
+
+    readonly property bool narrow: width > 0 && width < 900
 
     Component.onCompleted: {
         if (viewModel) viewModel.setActive(visible)
@@ -18,62 +21,161 @@ Item {
         if (viewModel) viewModel.setActive(visible)
     }
 
-    component ToneNumberField: Rectangle {
-        id: numRoot
-        property ThemeManager theme: root.theme
-        property alias text: numInput.text
-        property string unitText: ""
+    component Caption: Text {
+        color: root.theme.mutedText
+        font.pixelSize: 13
+        elide: Text.ElideRight
+    }
+
+    component SideTitle: Text {
+        Layout.fillWidth: true
+        color: root.theme.headingText
+        font.pixelSize: 15
+        font.weight: Font.Bold
+    }
+
+    component NumberField: ColumnLayout {
+        id: numberField
+        property string label: ""
+        property string value: ""
         property bool invalid: false
-        property string accessibleName: ""
-        signal textEdited(string text)
+        property alias fieldName: input.objectName
+        signal edited(string text)
 
-        implicitWidth: 112
-        implicitHeight: 30
-        radius: 5
-        color: !enabled
-               ? theme.disabledSurface
-               : (invalid ? theme.statusDangerBg : theme.surface)
-        border.width: (numInput.activeFocus || invalid) ? 2 : 1
-        border.color: {
-            if (invalid) return theme.statusDangerInk
-            if (numInput.activeFocus) return theme.focusColor
-            if (!enabled) return theme.disabledLine
-            return numHover.hovered ? theme.controlHoverLine : theme.controlLine
+        spacing: 5
+        Caption { Layout.fillWidth: true; text: numberField.label }
+        PcTextField {
+            id: input
+            Layout.fillWidth: true
+            implicitWidth: 104
+            implicitHeight: 32
+            fontFamily: "Consolas"
+            horizontalAlignment: TextInput.AlignRight
+            invalid: numberField.invalid
+            accessibleName: numberField.label
+            onTextEdited: function(text: string): void { numberField.edited(text) }
+            Binding on text { value: numberField.value }
         }
+    }
 
-        HoverHandler { id: numHover }
+    component ChoiceField: ColumnLayout {
+        id: choiceField
+        property string label: ""
+        property string hint: ""
+        property alias options: choice.model
+        property int current: 0
+        property alias invalid: choice.invalid
+        property alias fieldName: choice.objectName
+        signal picked(int index)
+
+        spacing: 5
+        Caption { Layout.fillWidth: true; text: choiceField.label }
+        PcComboBox {
+            id: choice
+            Layout.fillWidth: true
+            implicitWidth: 104
+            implicitHeight: 32
+            Accessible.name: choiceField.label
+            T.ToolTip.visible: hovered && choiceField.hint.length > 0
+            T.ToolTip.delay: 450
+            T.ToolTip.text: choiceField.hint
+            onActivated: function(index: int): void { choiceField.picked(index) }
+            Binding on currentIndex { value: choiceField.current }
+        }
+    }
+
+    component Budget: ColumnLayout {
+        id: budget
+        property string name: ""
+        property string rule: ""
+        property string value: ""
+        property string hint: ""
+        property real ratio: 0
+        property string level: "ok"
+
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        Layout.minimumWidth: 200
+        spacing: 5
+        T.ToolTip.visible: budgetHover.hovered && hint.length > 0
+        T.ToolTip.delay: 450
+        T.ToolTip.text: hint
+        HoverHandler { id: budgetHover }
 
         RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 7
-            anchors.rightMargin: 7
-            spacing: 4
+            Layout.fillWidth: true
+            spacing: 8
+            Caption { Layout.fillWidth: true; text: budget.name }
+            Caption { text: budget.rule }
+        }
+        Text {
+            text: budget.value
+            color: root.theme.headingText
+            font.family: "Consolas"
+            font.pixelSize: 18
+            font.weight: Font.DemiBold
+        }
+        PcProgressBar {
+            Layout.fillWidth: true
+            implicitHeight: 4
+            value: budget.ratio
+            level: budget.level === "ok" ? "accent" : budget.level
+        }
+    }
 
-            T.TextField {
-                id: numInput
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                enabled: numRoot.enabled
-                font.family: "Consolas"
-                font.pixelSize: 13
-                horizontalAlignment: TextInput.AlignRight
-                verticalAlignment: TextInput.AlignVCenter
-                color: !numRoot.enabled
-                       ? numRoot.theme.disabledText
-                       : (numRoot.invalid ? numRoot.theme.statusDangerInk : numRoot.theme.controlText)
-                selectionColor: numRoot.theme.selectionBackground
-                selectedTextColor: numRoot.theme.selectionText
-                selectByMouse: true
-                background: null
-                Accessible.name: numRoot.accessibleName
-                onTextEdited: numRoot.textEdited(text)
-            }
+    // 键长与波长成正比：低音长、高音短。
+    component ScaleKey: T.AbstractButton {
+        id: scaleKey
+        required property int index
+        readonly property var preset: root.viewModel.scaleKeys[index]
+        readonly property bool playing: Boolean(preset.playing)
 
-            Text {
-                visible: numRoot.unitText.length > 0
-                text: numRoot.unitText
-                color: numRoot.theme.mutedText
-                font.pixelSize: 12
+        objectName: "tonePreset" + preset.hz
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        Layout.preferredHeight: Math.round(keyRow.height * root.viewModel.scaleKeys[0].hz / preset.hz)
+        Layout.alignment: Qt.AlignBottom
+        enabled: root.viewModel.presetsEnabled
+        focusPolicy: Qt.StrongFocus
+        hoverEnabled: true
+        Accessible.name: String(preset.note) + " " + String(preset.label)
+        onClicked: root.viewModel.playPresetFrequency(preset.hz)
+
+        background: Rectangle {
+            radius: 5
+            color: scaleKey.playing ? root.theme.primary
+                 : !scaleKey.enabled ? root.theme.disabledSurface
+                 : scaleKey.down ? root.theme.controlPressed
+                 : scaleKey.hovered ? root.theme.controlHover : root.theme.subtleBackground
+            border.width: scaleKey.visualFocus ? 2 : 1
+            border.color: scaleKey.visualFocus ? root.theme.focusColor
+                        : scaleKey.playing ? root.theme.primary
+                        : !scaleKey.enabled ? root.theme.disabledLine
+                        : scaleKey.hovered ? root.theme.controlHoverLine : root.theme.controlLine
+        }
+        contentItem: Item {
+            Column {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 8
+                spacing: 2
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: String(scaleKey.preset.note)
+                    color: keyHz.color
+                    font.pixelSize: root.narrow ? 14 : 17
+                    font.weight: Font.Bold
+                }
+                Text {
+                    id: keyHz
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: scaleKey.width >= 52
+                    text: String(scaleKey.preset.label)
+                    color: scaleKey.playing ? root.theme.onPrimary
+                         : scaleKey.enabled ? root.theme.controlText : root.theme.disabledText
+                    font.family: "Consolas"
+                    font.pixelSize: 12
+                }
             }
         }
     }
@@ -88,229 +190,339 @@ Item {
     Flickable {
         id: scroll
         anchors.fill: parent
+        anchors.margins: 12
         contentWidth: width
-        contentHeight: scrollWrap.implicitHeight + 18
+        contentHeight: Math.max(height, page.implicitHeight)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         T.ScrollBar.vertical: T.ScrollBar {}
 
-        Item {
-            id: scrollWrap
+        GridLayout {
+            id: page
             width: scroll.width
-            implicitHeight: contentCol.implicitHeight
+            height: scroll.contentHeight
+            columns: root.narrow ? 1 : 2
+            columnSpacing: 12
+            rowSpacing: 12
+
+            PcCard {
+                padding: 20
+                contentSpacing: 18
+                Layout.fillWidth: true
+                Layout.fillHeight: !root.narrow
+                Layout.alignment: Qt.AlignTop
+
+                cardContent: [
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 16
+                        Text {
+                            text: "电机音频"
+                            color: root.theme.titleText
+                            font.pixelSize: 20
+                            font.weight: Font.Bold
+                        }
+                        Text {
+                            objectName: "toneNote"
+                            Layout.fillWidth: true
+                            text: root.viewModel.noteText
+                            color: root.viewModel.noteTone === "danger" ? root.theme.statusDangerInk
+                                 : root.viewModel.noteTone === "warn" ? root.theme.statusWarningInk : root.theme.mutedText
+                            font.pixelSize: 14
+                            wrapMode: Text.WordWrap
+                        }
+                        PcButton {
+                            objectName: "toneStop"
+                            text: "停止发声"
+                            enabled: root.viewModel.canStop
+                            onClicked: root.viewModel.stopTone()
+                        }
+                    },
+
+                    Rectangle {
+                        objectName: "toneBudgets"
+                        Accessible.name: "安全预算"
+                        Layout.fillWidth: true
+                        implicitHeight: budgets.implicitHeight + 28
+                        radius: 6
+                        color: root.theme.subtleBackground
+
+                        GridLayout {
+                            id: budgets
+                            anchors.fill: parent
+                            anchors.margins: 14
+                            anchors.leftMargin: 18
+                            anchors.rightMargin: 18
+                            columns: width < 640 ? 1 : 3
+                            columnSpacing: 28
+                            rowSpacing: 14
+
+                            Budget {
+                                name: "允许频段"
+                                rule: root.viewModel.bandContext
+                                value: root.viewModel.bandValue
+                                hint: root.viewModel.bandHint
+                            }
+                            Budget {
+                                name: root.viewModel.voltsName
+                                rule: root.viewModel.voltsContext
+                                value: root.viewModel.voltsValue
+                                ratio: root.viewModel.voltsRatio
+                                level: root.viewModel.voltsLevel
+                            }
+                            Budget {
+                                name: root.viewModel.rippleName
+                                rule: root.viewModel.rippleContext
+                                value: root.viewModel.rippleValue
+                                ratio: root.viewModel.rippleRatio
+                                level: root.viewModel.rippleLevel
+                            }
+                        }
+                    },
+
+                    // 幅值、时长和通道对音阶、频点和单音都生效，频率只用于单音，所以分在两头。
+                    Flow {
+                        id: customRow
+                        Layout.fillWidth: true
+                        spacing: 18
+
+                        NumberField {
+                            fieldName: "toneAmplitude"
+                            width: 96
+                            label: "幅值 / V"
+                            value: root.viewModel.amplitudeText
+                            invalid: root.viewModel.ampInvalid
+                            onEdited: function(text: string): void { root.viewModel.amplitudeText = text }
+                        }
+                        NumberField {
+                            fieldName: "toneDuration"
+                            width: 96
+                            label: "时长 / ms"
+                            value: root.viewModel.durationText
+                            invalid: root.viewModel.durInvalid
+                            onEdited: function(text: string): void { root.viewModel.durationText = text }
+                        }
+                        ChoiceField {
+                            id: channelField
+                            fieldName: "toneChannel"
+                            width: 96
+                            label: "通道"
+                            options: root.viewModel.channelOptions
+                            current: root.viewModel.selectedChannelIndex
+                            onPicked: function(index: int): void { root.viewModel.selectedChannelIndex = index }
+                        }
+                        Item {
+                            width: Math.max(0, customRow.width - 3 * 96 - singleTone.width - 4 * customRow.spacing)
+                            height: 1
+                            visible: width > 0
+                        }
+                        RowLayout {
+                            id: singleTone
+                            spacing: 14
+                            NumberField {
+                                fieldName: "toneFrequency"
+                                Layout.preferredWidth: 104
+                                label: "自定频率 / Hz"
+                                value: root.viewModel.frequencyText
+                                invalid: root.viewModel.freqInvalid
+                                onEdited: function(text: string): void { root.viewModel.frequencyText = text }
+                            }
+                            PcButton {
+                                objectName: "tonePlay"
+                                Layout.alignment: Qt.AlignBottom
+                                variant: "primary"
+                                text: "播放单音"
+                                enabled: root.viewModel.canPlayTone
+                                onClicked: root.viewModel.playCustomTone()
+                            }
+                        }
+                    },
+
+                    RowLayout {
+                        id: keyRow
+                        Layout.fillWidth: true
+                        Layout.fillHeight: !root.narrow
+                        Layout.preferredHeight: 220
+                        Layout.minimumHeight: 160
+                        Layout.maximumHeight: 420
+                        spacing: 6
+                        Accessible.name: "音阶，键越长音越低"
+
+                        Repeater {
+                            model: root.viewModel.scaleKeys.length
+                            delegate: ScaleKey {}
+                        }
+                    },
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 20
+
+                        Row {
+                            spacing: 8
+                            Caption { anchors.verticalCenter: parent.verticalCenter; text: "工程频点" }
+                            Repeater {
+                                model: root.viewModel.engPresets.length
+                                delegate: PcButton {
+                                    id: engButton
+                                    required property int index
+                                    readonly property var preset: root.viewModel.engPresets[index]
+                                    objectName: "tonePreset" + preset.hz
+                                    implicitHeight: 30
+                                    variant: Boolean(preset.playing) ? "primary" : "secondary"
+                                    text: String(preset.label)
+                                    enabled: root.viewModel.presetsEnabled
+                                    onClicked: root.viewModel.playPresetFrequency(engButton.preset.hz)
+                                }
+                            }
+                        }
+                        Row {
+                            spacing: 8
+                            Caption { anchors.verticalCenter: parent.verticalCenter; text: "和弦" }
+                            Repeater {
+                                model: root.viewModel.chords.length
+                                delegate: PcButton {
+                                    id: chordButton
+                                    required property int index
+                                    readonly property var chord: root.viewModel.chords[index]
+                                    objectName: "toneChord" + index
+                                    implicitHeight: 30
+                                    variant: Boolean(chord.playing) ? "primary" : "secondary"
+                                    text: String(chord.name)
+                                    enabled: root.viewModel.presetsEnabled
+                                    onClicked: root.viewModel.playChord(chordButton.index)
+                                }
+                            }
+                        }
+                    },
+
+                    Item { Layout.fillHeight: true; Layout.maximumHeight: root.narrow ? 0 : -1 }
+                ]
+            }
 
             ColumnLayout {
-                id: contentCol
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.top: parent.top
-                anchors.topMargin: 8
-                width: Math.min(1320, Math.max(320, parent.width - 32))
-                spacing: 9
+                Layout.fillWidth: root.narrow
+                Layout.preferredWidth: root.narrow ? -1 : Math.max(320, Math.min(380, root.width * 0.29))
+                Layout.fillHeight: !root.narrow
+                Layout.alignment: Qt.AlignTop
+                spacing: 12
 
-                readonly property bool sideBySide: width >= 974
-                readonly property bool stackBudgets: width < 800
-
-                // 顶栏卡片：标题 + 状态 + 停音/急停 + 三段安全预算条
                 PcCard {
-                    padding: 0
-                    contentSpacing: 0
+                    padding: 16
+                    contentSpacing: 10
                     Layout.fillWidth: true
-
                     cardContent: [
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.leftMargin: 16
-                            Layout.rightMargin: 14
-                            Layout.topMargin: 10
-                            Layout.bottomMargin: 10
-                            spacing: 8
-
-                            Text {
-                                text: "电机音频"
-                                color: root.theme.titleText
-                                font.pixelSize: 18
-                                font.weight: Font.Bold
-                            }
-
-                            PcBadge {
-                                text: root.viewModel.capabilityBadge
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: root.viewModel.readinessText
-                                color: root.theme.mutedText
-                                font.pixelSize: 12
-                                elide: Text.ElideRight
-                            }
-
-                            PcButton {
-                                objectName: "toneStop"
-                                text: "停止发声"
-                                enabled: root.viewModel.canStop
-                                onClicked: root.viewModel.stopTone()
-                            }
-
-                            PcButton {
-                                objectName: "toneEmergencyStop"
-                                variant: "danger"
-                                text: "急停"
-                                enabled: root.viewModel.canEmergencyStop
-                                onClicked: root.viewModel.requestEmergencyStop()
-                            }
+                            SideTitle { text: "4 个通道" }
+                            Caption { text: root.viewModel.channelCountText }
                         },
+                        Repeater {
+                            model: root.viewModel.channels.length
+                            delegate: GridLayout {
+                                id: channelRow
+                                required property int index
+                                readonly property var channel: root.viewModel.channels[index]
+                                readonly property var progress: root.viewModel.channelProgress[index]
+                                readonly property bool active: Boolean(channel.active)
+                                objectName: "toneChannel" + index
+                                Layout.fillWidth: true
+                                columns: 4
+                                columnSpacing: 10
+                                rowSpacing: 4
 
-                        PcDivider { Layout.fillWidth: true },
-
-                        // 安全预算条
-                        Rectangle {
-                            id: budgetStrip
-                            objectName: "toneBudgets"
-                            Accessible.name: "实时安全预算"
-                            Layout.fillWidth: true
-                            implicitHeight: budgetGrid.implicitHeight
-                            color: root.theme.subtleBackground
-                            bottomLeftRadius: 8
-                            bottomRightRadius: 8
-
-                            GridLayout {
-                                id: budgetGrid
-                                anchors.fill: parent
-                                columns: contentCol.stackBudgets ? 1 : 3
-                                columnSpacing: 0
-                                rowSpacing: 0
-
-                                // 单元 1：允许频段
-                                Item {
+                                Caption { Layout.preferredWidth: 38; text: "CH " + channelRow.index }
+                                Text {
                                     Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    Layout.preferredWidth: contentCol.stackBudgets ? -1 : 1
-                                    implicitHeight: bCol0.implicitHeight + 18
+                                    text: String(channelRow.channel.text)
+                                    color: channelRow.active ? root.theme.accentPanelText : root.theme.panelText
+                                    font.pixelSize: 14
+                                    font.weight: channelRow.active ? Font.Bold : Font.Normal
+                                    elide: Text.ElideRight
+                                }
+                                Caption { font.family: "Consolas"; text: String(channelRow.progress.secondsText) }
+                                PcButton {
+                                    objectName: "toneReplay" + channelRow.index
+                                    implicitWidth: 52
+                                    implicitHeight: 26
+                                    fontSize: 13
+                                    text: "重播"
+                                    enabled: Boolean(channelRow.channel.canReplay)
+                                    onClicked: root.viewModel.replayChannel(channelRow.index)
+                                }
+                                Item { implicitWidth: 1; implicitHeight: 1 }
+                                PcProgressBar {
+                                    Layout.columnSpan: 3
+                                    Layout.fillWidth: true
+                                    implicitHeight: 4
+                                    value: Number(channelRow.progress.ratio)
+                                }
+                            }
+                        }
+                    ]
+                }
+
+                PcCard {
+                    padding: 16
+                    contentSpacing: 0
+                    Layout.fillWidth: true
+                    cardContent: [
+                        SideTitle { bottomPadding: 8; text: "内置提示音" },
+                        Repeater {
+                            model: root.viewModel.melodies.length
+                            delegate: ColumnLayout {
+                                id: melodyRow
+                                required property int index
+                                readonly property var melody: root.viewModel.melodies[index]
+                                Layout.fillWidth: true
+                                spacing: 0
+
+                                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: root.theme.rowLine }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.minimumHeight: 52
+                                    spacing: 14
                                     ColumnLayout {
-                                        id: bCol0
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 16; anchors.rightMargin: 16
-                                        anchors.topMargin: 9; anchors.bottomMargin: 9
-                                        spacing: 6
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 8
-                                            Text { text: "允许频段"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                            Text { text: root.viewModel.bandValue; color: root.theme.headingText; font.family: "Consolas"; font.pixelSize: 15; font.weight: Font.Bold }
-                                            Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; text: root.viewModel.bandContext; color: root.theme.mutedText; font.pixelSize: 12; elide: Text.ElideRight }
-                                        }
+                                        Layout.fillWidth: true
+                                        spacing: 1
                                         Text {
+                                            text: String(melodyRow.melody.name)
+                                            color: root.theme.panelText
+                                            font.pixelSize: 14
+                                        }
+                                        Caption {
                                             Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            Layout.minimumHeight: 16
-                                            verticalAlignment: Text.AlignVCenter
-                                            text: root.viewModel.bandHint
-                                            color: root.theme.mutedText
-                                            font.pixelSize: 12
-                                            elide: Text.ElideRight
+                                            text: String(melodyRow.melody.text)
+                                            color: Boolean(melodyRow.melody.invalid) ? root.theme.statusDangerInk : root.theme.mutedText
+                                            wrapMode: Text.WordWrap
+                                            elide: Text.ElideNone
                                         }
                                     }
-                                }
-
-                                // 单元 2：总注入电压
-                                Item {
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    Layout.preferredWidth: contentCol.stackBudgets ? -1 : 1
-                                    implicitHeight: bCol1.implicitHeight + 18
-                                    Rectangle {
-                                        visible: !contentCol.stackBudgets
-                                        anchors.left: parent.left
-                                        anchors.top: parent.top
-                                        anchors.bottom: parent.bottom
-                                        width: 1
-                                        color: root.theme.panelLine
-                                    }
-                                    Rectangle {
-                                        visible: contentCol.stackBudgets
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.top: parent.top
-                                        height: 1
-                                        color: root.theme.panelLine
-                                    }
-                                    ColumnLayout {
-                                        id: bCol1
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 16; anchors.rightMargin: 16
-                                        anchors.topMargin: 9; anchors.bottomMargin: 9
-                                        spacing: 6
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 8
-                                            Text { text: "总注入电压"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                            Text { text: root.viewModel.voltsValue; color: root.theme.headingText; font.family: "Consolas"; font.pixelSize: 15; font.weight: Font.Bold }
-                                            Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; text: root.viewModel.voltsContext; color: root.theme.mutedText; font.pixelSize: 12; elide: Text.ElideRight }
-                                        }
-                                        Item {
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            Layout.minimumHeight: 16
-                                            PcProgressBar {
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                implicitHeight: 5
-                                                value: root.viewModel.voltsRatio
-                                                level: root.viewModel.voltsLevel
+                                    // 音高走势：横向是时间，越高音越高。
+                                    Item {
+                                        implicitWidth: 80
+                                        implicitHeight: 32
+                                        Repeater {
+                                            model: melodyRow.melody.notes
+                                            delegate: Rectangle {
+                                                id: noteBar
+                                                required property var modelData
+                                                x: noteBar.modelData.startMs / 600 * parent.width
+                                                y: 26 - (noteBar.modelData.hz - 600) / 1000 * 24
+                                                width: noteBar.modelData.durationMs / 600 * parent.width - 2
+                                                height: 4
+                                                color: Boolean(noteBar.modelData.playing) ? root.theme.primary : root.theme.mutedText
                                             }
                                         }
                                     }
-                                }
-
-                                // 单元 3：估算电流纹波
-                                Item {
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    Layout.preferredWidth: contentCol.stackBudgets ? -1 : 1
-                                    implicitHeight: bCol2.implicitHeight + 18
-                                    Rectangle {
-                                        visible: !contentCol.stackBudgets
-                                        anchors.left: parent.left
-                                        anchors.top: parent.top
-                                        anchors.bottom: parent.bottom
-                                        width: 1
-                                        color: root.theme.panelLine
-                                    }
-                                    Rectangle {
-                                        visible: contentCol.stackBudgets
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.top: parent.top
-                                        height: 1
-                                        color: root.theme.panelLine
-                                    }
-                                    ColumnLayout {
-                                        id: bCol2
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 16; anchors.rightMargin: 16
-                                        anchors.topMargin: 9; anchors.bottomMargin: 9
-                                        spacing: 6
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 8
-                                            Text { text: "估算电流纹波"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                            Text { text: root.viewModel.rippleValue; color: root.theme.headingText; font.family: "Consolas"; font.pixelSize: 15; font.weight: Font.Bold }
-                                            Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; text: root.viewModel.rippleContext; color: root.theme.mutedText; font.pixelSize: 12; elide: Text.ElideRight }
-                                        }
-                                        Item {
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            Layout.minimumHeight: 16
-                                            PcProgressBar {
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                implicitHeight: 5
-                                                value: root.viewModel.rippleRatio
-                                                level: root.viewModel.rippleLevel
-                                            }
-                                        }
+                                    PcButton {
+                                        objectName: "toneMelody-" + melodyRow.melody.id
+                                        implicitWidth: 52
+                                        implicitHeight: 30
+                                        text: "播放"
+                                        Accessible.name: "播放" + melodyRow.melody.name
+                                        enabled: Boolean(melodyRow.melody.enabled)
+                                        onClicked: root.viewModel.playMelody(String(melodyRow.melody.id))
                                     }
                                 }
                             }
@@ -318,756 +530,155 @@ Item {
                     ]
                 }
 
-                // 状态警告横幅
-                Rectangle {
-                    visible: root.viewModel.bannerVisible
+                PcCard {
+                    objectName: "toneStream"
+                    padding: 16
+                    contentSpacing: 10
                     Layout.fillWidth: true
-                    implicitHeight: bannerRow.implicitHeight + 8
-                    radius: 6
-                    color: root.viewModel.bannerDanger ? root.theme.statusDangerBg : root.theme.subtleBackground
-                    border.width: 1
-                    border.color: root.viewModel.bannerDanger ? root.theme.statusDangerBorder : root.theme.frameBorderColor
+                    Layout.fillHeight: !root.narrow
 
-                    RowLayout {
-                        id: bannerRow
-                        anchors.fill: parent
-                        anchors.leftMargin: 10; anchors.rightMargin: 8
-                        anchors.topMargin: 4; anchors.bottomMargin: 4
-                        spacing: 8
+                    readonly property bool chosen: root.viewModel.audioFileName.length > 0
+
+                    id: streamCard
+                    cardContent: [
+                        SideTitle { text: "长音频流" },
 
                         Text {
+                            visible: !streamCard.chosen || !root.viewModel.audioSupported
                             Layout.fillWidth: true
-                            text: root.viewModel.bannerMessage
-                            color: root.viewModel.bannerDanger ? root.theme.statusDangerInk : root.theme.mutedText
-                            font.pixelSize: 12
+                            text: root.viewModel.audioSupported
+                                  ? "播放 WAV 或 M4A 文件，只支持 USB 串口连接。"
+                                  : "播放 WAV 或 M4A 文件，只支持 USB 串口连接，CAN 连接用不了。"
+                            color: root.theme.panelText
+                            font.pixelSize: 14
                             wrapMode: Text.WordWrap
-                        }
+                        },
 
-                        PcButton {
-                            objectName: "toneRecover"
-                            visible: root.viewModel.recoverVisible
-                            text: "恢复核对"
-                            onClicked: root.viewModel.requestRecovery()
-                        }
-                    }
-                }
-
-                // 主工作区两列（窄屏自动上下堆叠）
-                GridLayout {
-                    id: mainGrid
-                    Layout.fillWidth: true
-                    columns: contentCol.sideBySide ? 2 : 1
-                    columnSpacing: 12
-                    rowSpacing: 10
-
-                    // 左列：即时发声、音阶、4 通道状态
-                    PcCard {
-                        padding: 0
-                        contentSpacing: 0
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.preferredWidth: contentCol.sideBySide ? contentCol.width * 0.54 : contentCol.width
-
-                        cardContent: [
-                            // 分区 1：单音输入与即时命令预检
-                            ColumnLayout {
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                visible: streamCard.chosen && root.viewModel.audioSupported
+                                objectName: "toneAudioFile"
                                 Layout.fillWidth: true
-                                Layout.margins: 12
-                                spacing: 7
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    Text { text: "即时发声与 4 通道合成"; color: root.theme.headingText; font.pixelSize: 14; font.weight: Font.Bold }
-                                    Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; text: "音阶与和弦沿用幅值和时长"; color: root.theme.mutedText; font.pixelSize: 12; elide: Text.ElideRight }
-                                }
-
-                                GridLayout {
-                                    Layout.fillWidth: true
-                                    columns: 5
-                                    columnSpacing: 6
-                                    rowSpacing: 3
-
-                                    Text { text: "通道"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                    Text { text: "频率"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                    Text { text: "幅值"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                    Text { text: "时长"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                    Item {}
-
-                                    PcComboBox {
-                                        id: channelCombo
-                                        objectName: "toneChannel"
-                                        Accessible.name: "音频通道"
-                                        model: root.viewModel.channelOptions
-                                        onActivated: function(idx: int): void { root.viewModel.selectedChannelIndex = idx }
-                                        Binding {
-                                            target: channelCombo
-                                            property: "currentIndex"
-                                            value: root.viewModel.selectedChannelIndex
-                                            restoreMode: Binding.RestoreNone
-                                        }
-                                    }
-
-                                    ToneNumberField {
-                                        id: freqField
-                                        objectName: "toneFrequency"
-                                        Layout.fillWidth: true
-                                        accessibleName: "音频频率"
-                                        unitText: "Hz"
-                                        invalid: root.viewModel.freqInvalid
-                                        onTextEdited: function(t: string): void { root.viewModel.frequencyText = t }
-                                        Binding {
-                                            target: freqField
-                                            property: "text"
-                                            value: root.viewModel.frequencyText
-                                            restoreMode: Binding.RestoreNone
-                                        }
-                                    }
-
-                                    ToneNumberField {
-                                        id: ampField
-                                        objectName: "toneAmplitude"
-                                        Layout.fillWidth: true
-                                        accessibleName: "音频幅值"
-                                        unitText: "V"
-                                        invalid: root.viewModel.ampInvalid
-                                        onTextEdited: function(t: string): void { root.viewModel.amplitudeText = t }
-                                        Binding {
-                                            target: ampField
-                                            property: "text"
-                                            value: root.viewModel.amplitudeText
-                                            restoreMode: Binding.RestoreNone
-                                        }
-                                    }
-
-                                    ToneNumberField {
-                                        id: durField
-                                        objectName: "toneDuration"
-                                        Layout.fillWidth: true
-                                        accessibleName: "音频时长"
-                                        unitText: "ms"
-                                        invalid: root.viewModel.durInvalid
-                                        onTextEdited: function(t: string): void { root.viewModel.durationText = t }
-                                        Binding {
-                                            target: durField
-                                            property: "text"
-                                            value: root.viewModel.durationText
-                                            restoreMode: Binding.RestoreNone
-                                        }
-                                    }
-
-                                    PcButton {
-                                        objectName: "tonePlay"
-                                        variant: "primary"
-                                        text: "播放单音"
-                                        enabled: root.viewModel.canPlayTone
-                                        onClicked: root.viewModel.playCustomTone()
-                                    }
-                                }
-
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    implicitHeight: valMsgRow.implicitHeight + 8
-                                    radius: 6
-                                    color: root.viewModel.validationInvalid ? root.theme.statusDangerBg : root.theme.subtleBackground
-                                    border.width: 1
-                                    border.color: root.viewModel.validationInvalid ? root.theme.statusDangerBorder : root.theme.frameBorderColor
-
-                                    RowLayout {
-                                        id: valMsgRow
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 9; anchors.rightMargin: 9
-                                        anchors.topMargin: 4; anchors.bottomMargin: 4
-                                        spacing: 8
-
-                                        Text {
-                                            objectName: "toneValidation"
-                                            Layout.fillWidth: true
-                                            text: root.viewModel.validationText
-                                            color: root.viewModel.validationInvalid ? root.theme.statusDangerInk : root.theme.mutedText
-                                            font.pixelSize: 12
-                                            wrapMode: Text.WordWrap
-                                            property bool invalid: root.viewModel.validationInvalid
-                                        }
-
-                                        Rectangle {
-                                            Layout.minimumWidth: 120
-                                            implicitWidth: Math.max(120, previewCmdTxt.implicitWidth + 12)
-                                            implicitHeight: previewCmdTxt.implicitHeight + 4
-                                            radius: 4
-                                            color: root.theme.subtleBackground
-                                            border.width: 1
-                                            border.color: root.theme.frameBorderColor
-                                            Text {
-                                                id: previewCmdTxt
-                                                anchors.centerIn: parent
-                                                text: root.viewModel.commandPreview
-                                                color: root.theme.mutedText
-                                                font.family: "Consolas"
-                                                font.pixelSize: 11
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-
-                            PcDivider { Layout.fillWidth: true },
-
-                            // 分区 2：快捷音阶、工程频点与多音和弦
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.margins: 12
-                                spacing: 7
-
-                                GridLayout {
-                                    Layout.fillWidth: true
-                                    columns: contentCol.width < 700 ? 4 : 8
-                                    columnSpacing: 5
-                                    rowSpacing: 5
-
-                                    Repeater {
-                                        model: root.viewModel.scaleKeys
-                                        delegate: PcButton {
-                                            id: keyBtn
-                                            required property var modelData
-                                            objectName: "tonePreset" + keyBtn.modelData.hz
-                                            Layout.fillWidth: true
-                                            implicitHeight: 40
-                                            text: String(keyBtn.modelData.label)
-                                            fontSize: 12
-                                            activeState: Boolean(keyBtn.modelData.playing)
-                                            enabled: root.viewModel.presetsEnabled
-                                            onClicked: root.viewModel.playPresetFrequency(keyBtn.modelData.hz)
-                                        }
-                                    }
-                                }
-
-                                Flow {
-                                    Layout.fillWidth: true
-                                    spacing: 10
-
-                                    Row {
-                                        spacing: 4
-                                        Text { text: "工程频点"; color: root.theme.mutedText; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
-                                        Repeater {
-                                            model: root.viewModel.engPresets
-                                            delegate: PcButton {
-                                                id: engBtn
-                                                required property var modelData
-                                                objectName: "tonePreset" + engBtn.modelData.hz
-                                                variant: "miniSeg"
-                                                text: String(engBtn.modelData.label)
-                                                activeState: Boolean(engBtn.modelData.playing)
-                                                enabled: root.viewModel.presetsEnabled
-                                                onClicked: root.viewModel.playPresetFrequency(engBtn.modelData.hz)
-                                            }
-                                        }
-                                    }
-
-                                    Row {
-                                        spacing: 4
-                                        Text { text: "多音和弦"; color: root.theme.mutedText; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
-                                        Repeater {
-                                            model: root.viewModel.chords
-                                            delegate: PcButton {
-                                                id: chdBtn
-                                                required property var modelData
-                                                objectName: "toneChord" + chdBtn.modelData.index
-                                                variant: "miniSeg"
-                                                text: String(chdBtn.modelData.name)
-                                                activeState: Boolean(chdBtn.modelData.playing)
-                                                property bool playing: Boolean(chdBtn.modelData.playing)
-                                                enabled: root.viewModel.presetsEnabled
-                                                onClicked: root.viewModel.playChord(chdBtn.modelData.index)
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-
-                            PcDivider { Layout.fillWidth: true },
-
-                            // 分区 3：4 通道活动监视网格
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                Layout.margins: 12
-                                spacing: 7
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    Text { text: "4 通道状态"; color: root.theme.headingText; font.pixelSize: 14; font.weight: Font.Bold }
-                                    Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; text: root.viewModel.channelCountText; color: root.theme.mutedText; font.pixelSize: 12 }
-                                }
-
-                                GridLayout {
-                                    Layout.fillWidth: true
-                                    columns: contentCol.width < 700 ? 1 : 2
-                                    columnSpacing: 6
-                                    rowSpacing: 6
-
-                                    Repeater {
-                                        model: root.viewModel.channels
-                                        delegate: Rectangle {
-                                            id: chCard
-                                            required property int index
-                                            required property var modelData
-                                            readonly property var prog: (root.viewModel.channelProgress && root.viewModel.channelProgress.length > index)
-                                                                       ? root.viewModel.channelProgress[index]
-                                                                       : ({ ratio: 0.0, secondsText: "—" })
-                                            objectName: "toneChannel" + chCard.index
-                                            Layout.fillWidth: true
-                                            implicitHeight: chCol.implicitHeight + 11
-                                            radius: 6
-                                            color: Boolean(chCard.modelData.active) ? root.theme.statusWarningBg : root.theme.subtleBackground
-                                            border.width: 1
-                                            border.color: Boolean(chCard.modelData.active) ? root.theme.accent : root.theme.frameBorderColor
-
-                                            ColumnLayout {
-                                                id: chCol
-                                                anchors.fill: parent
-                                                anchors.leftMargin: 8; anchors.rightMargin: 8
-                                                anchors.topMargin: 5; anchors.bottomMargin: 6
-                                                spacing: 4
-
-                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    spacing: 5
-                                                    Text {
-                                                        text: String(chCard.modelData.title)
-                                                        color: Boolean(chCard.modelData.active) ? root.theme.statusSuccessInk : root.theme.mutedText
-                                                        font.pixelSize: 12
-                                                    }
-                                                    Text {
-                                                        Layout.fillWidth: true
-                                                        text: String(chCard.modelData.frequencyText)
-                                                        color: root.theme.panelText
-                                                        font.pixelSize: 13
-                                                        font.weight: Font.Bold
-                                                        elide: Text.ElideRight
-                                                    }
-                                                    PcButton {
-                                                        objectName: "toneReplay" + chCard.index
-                                                        variant: "miniSeg"
-                                                        text: "重播"
-                                                        enabled: Boolean(chCard.modelData.canReplay)
-                                                        onClicked: root.viewModel.replayChannel(chCard.index)
-                                                    }
-                                                }
-
-                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    spacing: 6
-                                                    Text {
-                                                        text: String(chCard.modelData.detailText)
-                                                        color: root.theme.mutedText
-                                                        font.family: "Consolas"
-                                                        font.pixelSize: 11
-                                                    }
-                                                    PcProgressBar {
-                                                        Layout.fillWidth: true
-                                                        implicitHeight: 4
-                                                        value: Number(chCard.prog.ratio)
-                                                        level: "accent"
-                                                    }
-                                                    Text {
-                                                        Layout.minimumWidth: 45
-                                                        horizontalAlignment: Text.AlignRight
-                                                        text: String(chCard.prog.secondsText)
-                                                        color: root.theme.mutedText
-                                                        font.family: "Consolas"
-                                                        font.pixelSize: 11
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Item { Layout.fillHeight: true }
+                                text: root.viewModel.audioFileName
+                                color: root.theme.panelText
+                                font.pixelSize: 14
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideMiddle
                             }
-                        ]
-                    }
+                            Caption {
+                                visible: root.viewModel.audioActive
+                                font.family: "Consolas"
+                                text: root.viewModel.audioTimeText
+                            }
+                            PcButton {
+                                objectName: "toneAudioBrowse"
+                                visible: root.viewModel.audioSupported
+                                text: streamCard.chosen ? "换文件" : "选择文件…"
+                                enabled: !root.viewModel.audioLocked
+                                onClicked: audioFileDialog.open()
+                            }
+                            PcButton {
+                                objectName: "toneAudioDevice"
+                                visible: !root.viewModel.audioSupported
+                                text: "换成串口连接"
+                                onClicked: root.viewModel.deviceRequested()
+                            }
+                        },
 
-                    // 右列：长音频实时流 + 提示音序列
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        Layout.preferredWidth: contentCol.sideBySide ? contentCol.width * 0.46 : contentCol.width
-                        spacing: 10
-
-                        // 实时长音频流卡片
-                        PcCard {
-                            padding: 12
+                        GridLayout {
+                            visible: streamCard.chosen && root.viewModel.audioSupported
                             Layout.fillWidth: true
+                            columns: 3
+                            columnSpacing: 10
+                            rowSpacing: 10
+                            enabled: !root.viewModel.audioLocked
+                            uniformCellWidths: true
 
-                            cardContent: [
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
-                                    Text { Layout.fillWidth: true; text: "实时长音频流"; color: root.theme.headingText; font.pixelSize: 14; font.weight: Font.Bold }
-                                    Text { text: "IMA-ADPCM · PCM8/16 · q/d 轴"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                },
+                            ChoiceField {
+                                fieldName: "toneAudioRate"
+                                Layout.fillWidth: true
+                                label: "采样率"
+                                hint: "跟随 PWM 时按 1:1 直出，没有插值衰减，但占用的串口带宽最高。"
+                                options: root.viewModel.audioRateOptions
+                                current: root.viewModel.audioRateIndex
+                                invalid: root.viewModel.audioRateInvalid
+                                onPicked: function(index: int): void { root.viewModel.audioRateIndex = index }
+                            }
+                            ChoiceField {
+                                fieldName: "toneAudioCodec"
+                                Layout.fillWidth: true
+                                label: "编码"
+                                hint: "IMA-ADPCM 最省带宽；PCM-8 带噪声整形；PCM-16 无损，占用带宽最高。"
+                                options: root.viewModel.audioCodecOptions
+                                current: root.viewModel.audioCodecIndex
+                                invalid: root.viewModel.audioCodecInvalid
+                                onPicked: function(index: int): void { root.viewModel.audioCodecIndex = index }
+                            }
+                            ChoiceField {
+                                fieldName: "toneAudioAxis"
+                                Layout.fillWidth: true
+                                label: "注入轴"
+                                hint: "q 轴沿力矩方向；d 轴沿磁链方向，静止时振动更小。"
+                                options: root.viewModel.audioAxisOptions
+                                current: root.viewModel.audioAxisIndex
+                                onPicked: function(index: int): void { root.viewModel.audioAxisIndex = index }
+                            }
+                            NumberField {
+                                fieldName: "toneAudioVolts"
+                                Layout.fillWidth: true
+                                label: "幅值 / V"
+                                value: root.viewModel.audioVoltsText
+                                invalid: root.viewModel.audioVoltsInvalid
+                                onEdited: function(text: string): void { root.viewModel.audioVoltsText = text }
+                            }
+                            NumberField {
+                                fieldName: "toneAudioMinHz"
+                                Layout.fillWidth: true
+                                label: "最低频率 / Hz"
+                                value: root.viewModel.audioMinHzText
+                                invalid: root.viewModel.audioMinHzInvalid
+                                onEdited: function(text: string): void { root.viewModel.audioMinHzText = text }
+                            }
+                        },
 
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
-                                    PcTextField {
-                                        id: audioFileField
-                                        objectName: "toneAudioFile"
-                                        Layout.fillWidth: true
-                                        placeholderText: "选择 WAV / M4A / 音频文件..."
-                                        accessibleName: "音频文件路径"
-                                        fontFamily: "Consolas"
-                                        fontSize: 13
-                                        enabled: !root.viewModel.audioLocked
-                                        onTextEdited: function(t: string): void { root.viewModel.audioFilePath = t }
-                                        Binding {
-                                            target: audioFileField
-                                            property: "text"
-                                            value: root.viewModel.audioFilePath
-                                            restoreMode: Binding.RestoreNone
-                                        }
-                                    }
-                                    PcButton {
-                                        objectName: "toneAudioBrowse"
-                                        variant: "miniSeg"
-                                        text: "选择"
-                                        enabled: !root.viewModel.audioLocked
-                                        onClicked: audioFileDialog.open()
-                                    }
-                                },
-
-                                GridLayout {
-                                    Layout.fillWidth: true
-                                    columns: 3
-                                    columnSpacing: 6
-                                    rowSpacing: 3
-
-                                    Text { text: "采样率"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                    Text { text: "编码"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                    Text { text: "轴"; color: root.theme.mutedText; font.pixelSize: 12 }
-
-                                    PcComboBox {
-                                        id: audioRateCombo
-                                        objectName: "toneAudioRate"
-                                        Layout.fillWidth: true
-                                        Layout.preferredWidth: 155
-                                        fontSize: 13
-                                        enabled: !root.viewModel.audioLocked
-                                        model: root.viewModel.audioRateOptions
-                                        invalid: root.viewModel.audioRateInvalid
-                                        onActivated: function(idx: int): void { root.viewModel.audioRateIndex = idx }
-                                        Binding {
-                                            target: audioRateCombo
-                                            property: "currentIndex"
-                                            value: root.viewModel.audioRateIndex
-                                            restoreMode: Binding.RestoreNone
-                                        }
-                                    }
-
-                                    PcComboBox {
-                                        id: audioCodecCombo
-                                        objectName: "toneAudioCodec"
-                                        Layout.fillWidth: true
-                                        Layout.preferredWidth: 120
-                                        fontSize: 13
-                                        enabled: !root.viewModel.audioLocked
-                                        model: root.viewModel.audioCodecOptions
-                                        invalid: root.viewModel.audioCodecInvalid
-                                        onActivated: function(idx: int): void { root.viewModel.audioCodecIndex = idx }
-                                        Binding {
-                                            target: audioCodecCombo
-                                            property: "currentIndex"
-                                            value: root.viewModel.audioCodecIndex
-                                            restoreMode: Binding.RestoreNone
-                                        }
-                                    }
-
-                                    PcComboBox {
-                                        id: audioAxisCombo
-                                        objectName: "toneAudioAxis"
-                                        Layout.fillWidth: true
-                                        Layout.preferredWidth: 96
-                                        fontSize: 13
-                                        enabled: !root.viewModel.audioLocked
-                                        model: root.viewModel.audioAxisOptions
-                                        onActivated: function(idx: int): void { root.viewModel.audioAxisIndex = idx }
-                                        Binding {
-                                            target: audioAxisCombo
-                                            property: "currentIndex"
-                                            value: root.viewModel.audioAxisIndex
-                                            restoreMode: Binding.RestoreNone
-                                        }
-                                    }
-
-                                    Text { text: "幅值"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                    Text { text: "最低频"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                    Item {}
-
-                                    ToneNumberField {
-                                        id: audioVoltsField
-                                        objectName: "toneAudioVolts"
-                                        Layout.fillWidth: true
-                                        accessibleName: "音频流幅值"
-                                        unitText: "V"
-                                        enabled: !root.viewModel.audioLocked
-                                        invalid: root.viewModel.audioVoltsInvalid
-                                        onTextEdited: function(t: string): void { root.viewModel.audioVoltsText = t }
-                                        Binding {
-                                            target: audioVoltsField
-                                            property: "text"
-                                            value: root.viewModel.audioVoltsText
-                                            restoreMode: Binding.RestoreNone
-                                        }
-                                    }
-
-                                    ToneNumberField {
-                                        id: audioMinHzField
-                                        objectName: "toneAudioMinHz"
-                                        Layout.fillWidth: true
-                                        accessibleName: "音频流最低估计频率"
-                                        unitText: "Hz"
-                                        enabled: !root.viewModel.audioLocked
-                                        invalid: root.viewModel.audioMinHzInvalid
-                                        onTextEdited: function(t: string): void { root.viewModel.audioMinHzText = t }
-                                        Binding {
-                                            target: audioMinHzField
-                                            property: "text"
-                                            value: root.viewModel.audioMinHzText
-                                            restoreMode: Binding.RestoreNone
-                                        }
-                                    }
-
-                                    PcButton {
-                                        objectName: "toneAudioPlay"
-                                        Layout.fillWidth: true
-                                        variant: "primary"
-                                        text: root.viewModel.audioPlayText
-                                        enabled: root.viewModel.canPlayAudio
-                                        onClicked: root.viewModel.toggleAudioStream()
-                                    }
-                                },
-
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    implicitHeight: streamTelCol.implicitHeight + 14
-                                    radius: 6
-                                    color: root.theme.subtleBackground
-                                    border.width: 1
-                                    border.color: root.theme.frameBorderColor
-
-                                    ColumnLayout {
-                                        id: streamTelCol
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 10; anchors.rightMargin: 10
-                                        anchors.topMargin: 7; anchors.bottomMargin: 7
-                                        spacing: 4
-
-                                        Text {
-                                            objectName: "toneAudioValidation"
-                                            Layout.fillWidth: true
-                                            text: root.viewModel.audioValidationText
-                                            color: root.viewModel.audioValidationInvalid ? root.theme.statusDangerInk : root.theme.mutedText
-                                            font.pixelSize: 12
-                                            wrapMode: Text.WordWrap
-                                            property bool invalid: root.viewModel.audioValidationInvalid
-                                        }
-
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 6
-                                            PcProgressBar {
-                                                objectName: "toneAudioProgress"
-                                                Layout.fillWidth: true
-                                                implicitHeight: 4
-                                                value: root.viewModel.audioProgressRatio
-                                                level: "accent"
-                                            }
-                                            Text {
-                                                text: root.viewModel.audioTimeText
-                                                color: root.theme.mutedText
-                                                font.family: "Consolas"
-                                                font.pixelSize: 11
-                                            }
-                                        }
-
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 6
-                                            PcProgressBar {
-                                                objectName: "toneAudioBuffer"
-                                                Layout.fillWidth: true
-                                                implicitHeight: 4
-                                                value: root.viewModel.audioBufferRatio
-                                                level: root.viewModel.audioBufferLevel
-                                            }
-                                            Text {
-                                                objectName: "toneAudioTelemetry"
-                                                text: root.viewModel.audioTelemetryText
-                                                color: root.theme.mutedText
-                                                font.family: "Consolas"
-                                                font.pixelSize: 11
-                                            }
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-
-                        // 提示音序列卡片
-                        PcCard {
-                            padding: 12
+                        RowLayout {
+                            visible: streamCard.chosen && root.viewModel.audioSupported
                             Layout.fillWidth: true
-                            Layout.fillHeight: true
+                            spacing: 10
+                            Text {
+                                objectName: "toneAudioValidation"
+                                Layout.fillWidth: true
+                                text: root.viewModel.audioValidationText
+                                color: root.viewModel.audioValidationInvalid ? root.theme.statusDangerInk : root.theme.panelText
+                                font.pixelSize: 13
+                                wrapMode: Text.WordWrap
+                            }
+                            PcButton {
+                                objectName: "toneAudioPlay"
+                                variant: root.viewModel.audioLocked ? "secondary" : "primary"
+                                text: root.viewModel.audioPlayText
+                                enabled: root.viewModel.canPlayAudio
+                                onClicked: root.viewModel.toggleAudioStream()
+                            }
+                        },
 
-                            cardContent: [
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
-                                    Text { text: "提示音序列"; color: root.theme.headingText; font.pixelSize: 14; font.weight: Font.Bold }
-                                    Text { Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; text: "复用左侧幅值 · CH 0 顺序发声"; color: root.theme.mutedText; font.pixelSize: 12; elide: Text.ElideRight }
-                                },
-
-                                GridLayout {
-                                    Layout.fillWidth: true
-                                    columns: (!contentCol.sideBySide && contentCol.width < 700) ? 1 : 3
-                                    columnSpacing: 7
-                                    rowSpacing: 7
-
-                                    Repeater {
-                                        model: root.viewModel.melodies
-                                        delegate: T.AbstractButton {
-                                            id: melBtn
-                                            required property var modelData
-                                            objectName: "toneMelody-" + String(melBtn.modelData.id)
-                                            Accessible.name: String(melBtn.modelData.name)
-                                            Layout.fillWidth: true
-                                            padding: 8
-                                            implicitHeight: melContent.implicitHeight + 16
-                                            enabled: Boolean(melBtn.modelData.enabled)
-                                            hoverEnabled: true
-                                            focusPolicy: Qt.StrongFocus
-                                            onClicked: root.viewModel.playMelody(String(melBtn.modelData.id))
-
-                                            background: Rectangle {
-                                                radius: 6
-                                                color: Boolean(melBtn.modelData.playing)
-                                                       ? root.theme.statusWarningBg
-                                                       : (melBtn.enabled ? root.theme.subtleBackground : root.theme.disabledSurface)
-                                                border.width: melBtn.visualFocus ? 2 : 1
-                                                border.color: Boolean(melBtn.modelData.playing) || melBtn.hovered
-                                                              ? root.theme.accent
-                                                              : (melBtn.enabled ? root.theme.frameBorderColor : root.theme.disabledLine)
-                                            }
-
-                                            contentItem: ColumnLayout {
-                                                id: melContent
-                                                spacing: 4
-
-                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    spacing: 4
-                                                    Text {
-                                                        Layout.fillWidth: true
-                                                        text: String(melBtn.modelData.name)
-                                                        color: root.theme.headingText
-                                                        font.pixelSize: 13
-                                                        font.weight: Font.Bold
-                                                        elide: Text.ElideRight
-                                                    }
-                                                    Text {
-                                                        text: String(melBtn.modelData.id)
-                                                        color: root.theme.mutedText
-                                                        font.family: "Consolas"
-                                                        font.pixelSize: 11
-                                                    }
-                                                }
-
-                                                Flow {
-                                                    Layout.fillWidth: true
-                                                    spacing: 3
-                                                    Repeater {
-                                                        model: melBtn.modelData.notes
-                                                        delegate: Rectangle {
-                                                            id: notePill
-                                                            required property var modelData
-                                                            implicitWidth: noteTxt.implicitWidth + 10
-                                                            implicitHeight: noteTxt.implicitHeight + 3
-                                                            radius: 4
-                                                            color: Boolean(notePill.modelData.playing) ? root.theme.statusWarningBg : root.theme.subtleBackground
-                                                            border.width: 1
-                                                            border.color: Boolean(notePill.modelData.playing) ? root.theme.accent : root.theme.frameBorderColor
-                                                            Text {
-                                                                id: noteTxt
-                                                                anchors.centerIn: parent
-                                                                text: String(notePill.modelData.hz) + "Hz"
-                                                                color: root.theme.mutedText
-                                                                font.family: "Consolas"
-                                                                font.pixelSize: 11
-                                                            }
-                                                        }
-                                                    }
-                                                }
-
-                                                Text {
-                                                    Layout.fillWidth: true
-                                                    text: String(melBtn.modelData.checkText)
-                                                    color: Boolean(melBtn.modelData.checkInvalid) ? root.theme.statusDangerInk : root.theme.mutedText
-                                                    font.pixelSize: 12
-                                                    wrapMode: Text.WordWrap
-                                                }
-                                            }
-                                        }
-                                    }
-                                },
-
-                                Item { Layout.fillHeight: true },
-
-                                Rectangle {
-                                    Layout.fillWidth: true
-                                    implicitHeight: footCol.implicitHeight + 12
-                                    radius: 6
-                                    color: root.theme.subtleBackground
-                                    border.width: 1
-                                    border.color: root.theme.frameBorderColor
-
-                                    ColumnLayout {
-                                        id: footCol
-                                        anchors.fill: parent
-                                        anchors.leftMargin: 10; anchors.rightMargin: 10
-                                        anchors.topMargin: 6; anchors.bottomMargin: 6
-                                        spacing: 4
-
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 10
-                                            Text { text: "轴映射"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                            Text { text: root.viewModel.axisStateText; color: root.theme.mutedText; font.family: "Consolas"; font.pixelSize: 11 }
-                                            Item { Layout.fillWidth: true }
-                                            Text { text: "最近指令"; color: root.theme.mutedText; font.pixelSize: 12 }
-                                            Text {
-                                                objectName: "toneLastCommand"
-                                                text: root.viewModel.lastCommandText
-                                                color: root.theme.mutedText
-                                                font.family: "Consolas"
-                                                font.pixelSize: 11
-                                            }
-                                        }
-
-                                        Text {
-                                            objectName: "toneFeedback"
-                                            visible: root.viewModel.feedbackText.length > 0
-                                            Layout.fillWidth: true
-                                            text: root.viewModel.feedbackText
-                                            color: root.viewModel.feedbackInvalid ? root.theme.statusDangerInk : root.theme.mutedText
-                                            font.pixelSize: 12
-                                            wrapMode: Text.WordWrap
-                                        }
-                                    }
-                                }
-                            ]
-                        }
-                    }
+                        PcProgressBar {
+                            objectName: "toneAudioProgress"
+                            visible: root.viewModel.audioActive
+                            Layout.fillWidth: true
+                            implicitHeight: 4
+                            value: root.viewModel.audioProgressRatio
+                        },
+                        Caption {
+                            objectName: "toneAudioTelemetry"
+                            visible: root.viewModel.audioActive
+                            Layout.fillWidth: true
+                            text: root.viewModel.audioTelemetryText
+                        },
+                        Item { Layout.fillHeight: true }
+                    ]
                 }
             }
         }

@@ -43,7 +43,6 @@ class AppearanceTheme {
   QColor subtleBackground() const;
   QColor summaryBackground() const;
   QColor detailBackground() const;
-  QColor alternateSurface() const;
   QColor plotCanvas() const;
   QColor plotGrid() const;
   QColor disabledSurface() const;
@@ -64,7 +63,6 @@ class AppearanceTheme {
   QColor titleText() const;
   QColor headingText() const;
   QColor brandText() const;
-  QColor bannerMuted() const;
   QColor activeTabText() const;
   QColor controlText() const;
   QColor mutedText() const;
@@ -75,7 +73,6 @@ class AppearanceTheme {
   QColor detailText() const;
   QColor fieldText() const;
   QColor protocolText() const;
-  QColor waveSourceText() const;
   QColor selectionText() const;
   QColor selectionText(const QColor& default_color) const;
   QColor tableSelectionText() const;

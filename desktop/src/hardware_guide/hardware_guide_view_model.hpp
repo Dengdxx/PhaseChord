@@ -49,15 +49,13 @@ class HardwareGuideViewModel final : public QObject {
   Q_PROPERTY(
       QString statusNoticeTooltip READ statusNoticeTooltip NOTIFY stateChanged)
 
-  // 配色衍生属性（供 QML 只读板图/页签渲染复用）
+  // 配色衍生属性（供 QML 只读板图渲染复用）
   Q_PROPERTY(QColor minimapBorderColor READ minimapBorderColor NOTIFY
                  appearanceChanged)
-  Q_PROPERTY(QColor sectionActiveColor READ sectionActiveColor NOTIFY
-                 appearanceChanged)
-  Q_PROPERTY(
-      QColor sectionMutedColor READ sectionMutedColor NOTIFY appearanceChanged)
 
   // 只读工程板图与排查指引详情属性
+  Q_PROPERTY(QString taskId READ selectedTask NOTIFY stateChanged)
+  Q_PROPERTY(QString measurementId READ selectedMeasurement NOTIFY stateChanged)
   Q_PROPERTY(QString taskTitle READ taskTitle NOTIFY stateChanged)
   Q_PROPERTY(QString regionTitle READ regionTitle NOTIFY stateChanged)
   Q_PROPERTY(QString regionTooltip READ regionTooltip NOTIFY stateChanged)
@@ -119,7 +117,9 @@ class HardwareGuideViewModel final : public QObject {
   ~HardwareGuideViewModel() override;
 
   GuideCalibrationViewModel* calibration() { return &calibration_; }
+  const GuideCalibrationViewModel* calibration() const { return &calibration_; }
   GuideSpinViewModel* spin() { return &spin_; }
+  const GuideSpinViewModel* spin() const { return &spin_; }
   GuideLibraryViewModel* library() { return library_.get(); }
 
   QString loadError() const { return load_error_; }
@@ -134,8 +134,6 @@ class HardwareGuideViewModel final : public QObject {
   QString statusNoticeTooltip() const { return status_notice_tooltip_; }
 
   QColor minimapBorderColor() const { return minimap_border_color_; }
-  QColor sectionActiveColor() const { return section_active_color_; }
-  QColor sectionMutedColor() const { return section_muted_color_; }
 
   QString taskTitle() const { return task_title_; }
   QString regionTitle() const { return region_title_; }
@@ -291,6 +289,4 @@ class HardwareGuideViewModel final : public QObject {
   QString reference_info_;
 
   QColor minimap_border_color_{QStringLiteral("#c9c6b9")};
-  QColor section_active_color_{QStringLiteral("#d97757")};
-  QColor section_muted_color_{QStringLiteral("#4d4c46")};
 };

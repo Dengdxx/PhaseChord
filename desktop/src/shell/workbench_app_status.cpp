@@ -55,11 +55,12 @@ void WorkbenchApp::updateButtons() {
       outputUnknown(), spin_ext_busy || tone_owns_link, link_label,
       routine_read_or_write, calibrationOutputUnknown());
 
+  guide_.calibration()->setVerifyPending(verify_pending_.contains(device_uid_));
+
   source_enabled_ = !job_active && !tone_holds_link_;
   can_read_ram_ = connected && !job_active && !tone_owns_link &&
                   !session_.busy() && !outputUnknown() &&
                   !info_reply_.value(u"board_uid"_s).toString().isEmpty();
-  updateDeviceSummary();
 
   port_enabled_ = !job_active && !connected;
   can_scan_ports_ = !job_active && !connected && !port_scan_in_flight_;
@@ -77,51 +78,7 @@ void WorkbenchApp::updateButtons() {
 
   showSelectedAction();
   if (wave_) wave_->setLiveAvailable(false);
-  updateBannerConnection();
   emit stateChanged();
-}
-
-void WorkbenchApp::updateBannerConnection() {
-  const auto source = currentSource();
-  const bool can = source == SerialSession::Source::Can;
-  const bool serial = source == SerialSession::Source::Serial;
-  const bool connected = linkAvailable();
-  const bool job_active =
-      (worker_ && !ram_read_active_) ||
-      (spin_active_ && parameter_operation_ == ParameterOperation::None);
-  const auto& theme = theme_manager_.theme();
-  const QColor ok_dot = theme.statusSuccessInk();
-  const QColor muted_dot = theme.panelMuted(QColor("#76746b"));
-
-  if (job_active) {
-    banner_connection_text_ = spinRunning() ? (can      ? u"试转占用 CAN"_s
-                                               : serial ? u"试转占用串口"_s
-                                                        : u"模拟试转"_s)
-                                            : (can      ? u"调试任务占用 CAN"_s
-                                               : serial ? u"调试任务占用串口"_s
-                                                        : u"模拟调试"_s);
-    banner_connection_dot_color_ = ok_dot;
-    return;
-  }
-  if (current_tab_ == WaveTab) {
-    banner_connection_text_ = u"录波回放"_s;
-    banner_connection_dot_color_ = muted_dot;
-    return;
-  }
-  if (can) {
-    const QString mode_label =
-        can_mode_index_ == 0 ? u"CAN FD"_s : u"CAN 2.0"_s;
-    banner_connection_text_ =
-        connected ? u"%1 已连接 · #%2"_s.arg(mode_label).arg(can_node_)
-                  : u"CAN 未连接"_s;
-    banner_connection_dot_color_ = connected ? ok_dot : muted_dot;
-  } else if (serial) {
-    banner_connection_text_ = connected ? u"串口已连接"_s : u"串口未连接"_s;
-    banner_connection_dot_color_ = connected ? ok_dot : muted_dot;
-  } else {
-    banner_connection_text_ = u"模拟"_s;
-    banner_connection_dot_color_ = ok_dot;
-  }
 }
 
 device::GuiProxyStatus WorkbenchApp::proxyStatus() const {
@@ -318,7 +275,8 @@ bool WorkbenchApp::triggerProxyEmergencyStop(QString* error) {
 }
 
 void WorkbenchApp::resetDisplay() {
-  close_after_tone_ = false;
+  close_after_stop_ = false;
+  spin_ran_ = false;
   if (tone_controller_) tone_controller_->deviceChanged();
   tone_parameters_pending_ = false;
   if (auto* calibration = guide_.calibrationViewModel()) {
@@ -344,7 +302,6 @@ void WorkbenchApp::resetDisplay() {
   ram_detail_snapshot_.clear();
   ram_detail_text_.clear();
   guide_.setDeviceReadback({}, {}, {});
-  updateDeviceSummary();
   paintFaultState();
   summary_metrics_.fill(u"—"_s);
   field_values_.fill(u"—"_s);
@@ -388,6 +345,8 @@ void WorkbenchApp::rebuildReadinessRows() {
     rows.append(QVariantMap{
         {u"name"_s, QString::fromUtf16(kActionNames[row])},
         {u"status"_s, readiness_statuses_[row]},
+        {u"tone"_s, static_cast<int>(readiness_tones_[row])},
+        {u"reason"_s, reasons_[row]},
         {u"ink"_s, ink},
         {u"dotBg"_s, dot_bg},
         {u"dotInk"_s, dot_ink},
@@ -439,7 +398,6 @@ void WorkbenchApp::showInfo(const QJsonObject& object) {
       u"%1 · 协议 v%2"_s.arg(build.isEmpty() ? u"未返回构建身份"_s : build,
                              object.value(u"fw"_s).toVariant().toString());
   rebuildBoardFields();
-  updateDeviceSummary();
   queueDeviceReadback();
   emit stateChanged();
 }
@@ -520,7 +478,6 @@ void WorkbenchApp::showStatus(const QJsonObject& reply) {
   can_telemetry_checked_ =
       device::statusFlagSet(object.value(u"can_telemetry"_s));
   paintFaultState();
-  updateDeviceSummary();
   queueDeviceReadback();
   emit stateChanged();
 }
