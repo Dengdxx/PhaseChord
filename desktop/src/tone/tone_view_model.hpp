@@ -24,6 +24,7 @@ class ToneViewModel final : public QObject {
 
   // 头部能力、就绪与安全横幅
   Q_PROPERTY(QString noteText READ noteText NOTIFY stateChanged)
+  Q_PROPERTY(QString commandHint READ commandHint NOTIFY stateChanged)
   Q_PROPERTY(QString noteTone READ noteTone NOTIFY stateChanged)
   Q_PROPERTY(bool playing READ playing NOTIFY stateChanged)
   Q_PROPERTY(bool canStop READ canStop NOTIFY stateChanged)
@@ -122,6 +123,8 @@ class ToneViewModel final : public QObject {
 
   /** 标题旁的一句话：参数错误、设备原因或最近一次操作的结果，同时只说一件。 */
   QString noteText() const { return note_text_; }
+  /** 单音对应的命令行指令和最近发出的一条，方便照着写脚本。 */
+  QString commandHint() const { return command_hint_; }
   /** 说明的语气："danger"、"warn"，空字符串为普通说明。 */
   QString noteTone() const { return note_tone_; }
   /** 有通道或音频流在响。 */
@@ -250,6 +253,7 @@ class ToneViewModel final : public QObject {
   QString audio_min_hz_text_{QStringLiteral("180")};
 
   QString note_text_;
+  QString command_hint_;
   QString note_tone_;
   bool playing_ = false;
   bool can_stop_ = false;

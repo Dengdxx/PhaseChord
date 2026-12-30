@@ -495,6 +495,13 @@ void ToneViewModel::refresh() {
     note_tone_ = u"warn"_s;
   }
 
+  command_hint_ = u"指令 tone %1 %2 %3 %4"_s.arg(selected).arg(
+      frequency_text_.trimmed(), amplitude_text_.trimmed(),
+      duration_text_.trimmed());
+  if (!state.lastCommand.isEmpty()) {
+    command_hint_ += u"\n最近发出 "_s + state.lastCommand;
+  }
+
   presets_enabled_ = can_attempt;
   scale_keys_.clear();
   eng_presets_.clear();
@@ -556,15 +563,20 @@ void ToneViewModel::refresh() {
     const bool active = ch.active && !state.unknown;
     const bool releasing = ch.releasing && !state.unknown;
     const QString text =
-        state.unknown         ? u"未知"_s
-        : active || releasing ? u"%1%2 Hz，%3 V"_s.arg(NoteName(ch.note.hz))
-                                    .arg(ch.note.hz, 0, 'f', 0)
-                                    .arg(ch.note.volts, 0, 'f', 2)
-        : ch.hasNote          ? u"上次 %1 Hz"_s.arg(ch.note.hz, 0, 'f', 0)
-                              : u"还没有播放"_s;
+        state.unknown ? u"未知"_s
+        : releasing   ? u"%1%2 Hz，正在收尾"_s.arg(NoteName(ch.note.hz))
+                            .arg(ch.note.hz, 0, 'f', 0)
+        : active      ? u"%1%2 Hz，%3 V"_s.arg(NoteName(ch.note.hz))
+                            .arg(ch.note.hz, 0, 'f', 0)
+                            .arg(ch.note.volts, 0, 'f', 2)
+        : ch.hasNote  ? u"上次 %1 Hz"_s.arg(ch.note.hz, 0, 'f', 0)
+                      : u"还没有播放"_s;
     channels_.append(QVariantMap{
         {u"active"_s, active || releasing},
         {u"text"_s, text},
+        {u"ripple"_s, active || releasing
+                          ? u"%1 mA"_s.arg(ch.rippleA * 1000, 0, 'f', 0)
+                          : QString{}},
         {u"canReplay"_s, can_attempt && ch.hasNote},
     });
   }
@@ -654,7 +666,10 @@ void ToneViewModel::refresh() {
         {u"enabled"_s, can_attempt && state.melodySupported},
         {u"text"_s,
          invalid ? check.message
-                 : u"%1 个音，共 %2 ms"_s.arg(sequence.size()).arg(total_ms)},
+                 : u"%1 个音，%2 ms"_s.arg(sequence.size()).arg(total_ms) +
+                       (can_attempt ? u"，%1 mA"_s.arg(
+                                          check.worstRippleA * 1000, 0, 'f', 0)
+                                    : QString{})},
         {u"invalid"_s, invalid},
     });
   }

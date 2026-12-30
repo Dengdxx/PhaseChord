@@ -333,6 +333,7 @@ Item {
                                 variant: "primary"
                                 text: "播放单音"
                                 enabled: root.viewModel.canPlayTone
+                                tooltipText: root.viewModel.commandHint
                                 onClicked: root.viewModel.playCustomTone()
                             }
                         }
@@ -452,10 +453,19 @@ Item {
                                 }
                                 Item { implicitWidth: 1; implicitHeight: 1 }
                                 PcProgressBar {
-                                    Layout.columnSpan: 3
+                                    Layout.columnSpan: 2
                                     Layout.fillWidth: true
                                     implicitHeight: 4
                                     value: Number(channelRow.progress.ratio)
+                                }
+                                // 这个通道占了多少纹波，合计值在左边的预算里。
+                                Caption {
+                                    Layout.preferredWidth: 52
+                                    Layout.preferredHeight: 12
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    font.pixelSize: 12
+                                    text: String(channelRow.channel.ripple)
                                 }
                             }
                         }
