@@ -342,6 +342,7 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
   std::atomic_bool partial_status{false};
   std::atomic_bool replacement{false};
   std::atomic_bool reject_config{false};
+  std::atomic_bool tone_active{false};
   phasechord::AxisConfig cfg;
   cfg.bus_voltage_v = 24;
   cfg.current_limit_a = 2;
@@ -388,6 +389,10 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
                    {"board_fault", test_fault.load() ? 4 : 0},
                    {"config_error", false}};
           if (partial_status.load()) reply.remove("board_fault");
+          if (tone_active.load()) {
+            reply["state"] = "tone";
+            reply["tone"] = reply["pwm"] = reply["armed"] = true;
+          }
         } else if (command.startsWith("ready ")) {
           reply["ready"] = true;
           reply["reason"] = "ready";
@@ -527,6 +532,25 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
             workbench.linkAvailable() && workbench.outputText() == u"已关桥"_s,
         "a read-only check after reconnecting clears the unknown output");
     AwaitWorkbenchIdle(workbench);
+
+    // 板卡一直报告在发声：连着时每次关窗都先问，断开后不能把窗口锁死。
+    tone_active.store(true);
+    workbench.session().refresh();
+    RequireRecovery(WaitUntil([&] {
+                      return workbench.toneController()->snapshot().unknown;
+                    }),
+                    "unexplained tone output is reported as unknown");
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      RequireRecovery(!workbench.canCloseWindow() &&
+                          workbench.closeStage() == u"output"_s,
+                      "an unconfirmed tone stop asks on every close");
+      workbench.confirmClose();
+    }
+    workbench.session().close();
+    RequireRecovery(WaitUntil([&] { return !workbench.linkAvailable(); }) &&
+                        workbench.outputText() == u"未知"_s &&
+                        workbench.canCloseWindow(),
+                    "a lost board must not keep the window open forever");
   }
   running.store(false);
   board->wait();
