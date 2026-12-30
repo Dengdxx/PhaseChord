@@ -855,8 +855,11 @@ void WorkbenchApp::requestRefresh() {
   showFeedback({});
   if (currentTab() == ToneTab && currentTarget().isReal() &&
       session_.supportsTone()) {
-    if (tone_output_locked_) {
+    if (toneUnknown()) {
       tone_controller_->reconcile();
+    } else if (tone_output_locked_) {
+      // 正常发声时只读状态；重新核对会把在响的通道当成来路不明的输出。
+      refresh();
     } else {
       refreshToneParameters(true);
     }
