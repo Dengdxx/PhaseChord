@@ -102,19 +102,6 @@ void GuideLibraryViewModel::selectSymptom(int index) {
   refresh();
 }
 
-void GuideLibraryViewModel::toggleCheck(int check_index) {
-  if (check_index < 0) {
-    return;
-  }
-  auto& expanded = expanded_checks_[selected_symptom_index_];
-  if (expanded.contains(check_index)) {
-    expanded.remove(check_index);
-  } else {
-    expanded.insert(check_index);
-  }
-  refresh();
-}
-
 void GuideLibraryViewModel::activateAction(bool is_status,
                                            const QString& task_id,
                                            const QString& measurement_id) {
@@ -146,11 +133,32 @@ void GuideLibraryViewModel::activateSearchResult(int row) {
 void GuideLibraryViewModel::refresh() {
   checks_.clear();
   search_results_.clear();
+  search_summary_.clear();
   const QString query = search_text_.trimmed();
-  const bool searching = !query.isEmpty();
 
-  if (searching) {
+  if (!query.isEmpty()) {
     int top_hits = 0;
+    for (int i = 0; i < groups_.size(); ++i) {
+      const QJsonObject symptom = groups_.at(i).toObject();
+      const QString title = symptom.value(u"title"_s).toString();
+      if (!(title + u" "_s + symptom.value(u"keywords"_s).toString())
+               .contains(query, Qt::CaseInsensitive)) {
+        continue;
+      }
+      ++top_hits;
+      search_results_.append(QVariantMap{
+          {u"isTaskGroup"_s, false},
+          {u"isSymptom"_s, true},
+          {u"symptomIndex"_s, i},
+          {u"indented"_s, false},
+          {u"taskId"_s, QString{}},
+          {u"measurementId"_s, QString{}},
+          {u"title"_s, title},
+          {u"routeHint"_s, u"查看排查步骤"_s},
+          {u"tooltip"_s, QString{}},
+      });
+    }
+
     for (const auto& task : catalog_.tasks()) {
       const bool whole =
           (task.id + u" "_s + task.title).contains(query, Qt::CaseInsensitive);
@@ -178,7 +186,7 @@ void GuideLibraryViewModel::refresh() {
             {u"taskId"_s, task.id},
             {u"measurementId"_s, m.id},
             {u"title"_s, label},
-            {u"routeHint"_s, RouteHint(task.id) + u"  ›"_s},
+            {u"routeHint"_s, RouteHint(task.id)},
             {u"tooltip"_s, m.description},
         });
       }
@@ -200,45 +208,20 @@ void GuideLibraryViewModel::refresh() {
       }
     }
 
-    for (int i = 0; i < groups_.size(); ++i) {
-      const QJsonObject symptom = groups_.at(i).toObject();
-      const QString title = symptom.value(u"title"_s).toString();
-      if (!(title + u" "_s + symptom.value(u"keywords"_s).toString())
-               .contains(query, Qt::CaseInsensitive)) {
-        continue;
-      }
-      ++top_hits;
-      search_results_.append(QVariantMap{
-          {u"isTaskGroup"_s, false},
-          {u"isSymptom"_s, true},
-          {u"symptomIndex"_s, i},
-          {u"indented"_s, false},
-          {u"taskId"_s, QString{}},
-          {u"measurementId"_s, QString{}},
-          {u"title"_s, title},
-          {u"routeHint"_s, u"查看排查步骤  ›"_s},
-          {u"tooltip"_s, QString{}},
-      });
-    }
+    search_summary_ = top_hits > 0 ? u"找到 %1 项"_s.arg(top_hits)
+                                   : u"没有匹配的症状或测点"_s;
+  }
 
-    heading_text_ = top_hits > 0 ? u"搜索结果"_s : u"没有匹配的任务或测项"_s;
-    count_text_ = top_hits > 0 ? u"%1 项"_s.arg(top_hits) : QString{};
-  } else if (!groups_.isEmpty()) {
+  if (!groups_.isEmpty()) {
     const QJsonObject group = groups_.at(selected_symptom_index_).toObject();
     const QJsonArray raw_checks = group.value(u"checks"_s).toArray();
     heading_text_ = group.value(u"title"_s).toString();
-    count_text_ = u"%1 步排查"_s.arg(raw_checks.size());
-    if (!expanded_checks_.contains(selected_symptom_index_)) {
-      expanded_checks_[selected_symptom_index_].insert(0);
-    }
-    const auto& expanded = expanded_checks_[selected_symptom_index_];
-
     for (int i = 0; i < raw_checks.size(); ++i) {
       const QJsonArray step = raw_checks.at(i).toArray();
       QVariantList actions;
       if (selected_symptom_index_ == 0 && i == 0) {
         actions.append(QVariantMap{
-            {u"label"_s, u"查看连接状态 ›"_s},
+            {u"label"_s, u"查看连接状态"_s},
             {u"isStatus"_s, true},
             {u"taskId"_s, QString{}},
             {u"measurementId"_s, QString{}},
@@ -252,7 +235,7 @@ void GuideLibraryViewModel::refresh() {
         }
         const QString measure = parts.value(1);
         actions.append(QVariantMap{
-            {u"label"_s, CheckButtonTitle(*task, measure) + u" ›"_s},
+            {u"label"_s, CheckButtonTitle(*task, measure)},
             {u"isStatus"_s, false},
             {u"taskId"_s, task->id},
             {u"measurementId"_s, measure},
@@ -262,13 +245,9 @@ void GuideLibraryViewModel::refresh() {
           {u"index"_s, i},
           {u"title"_s, step.at(0).toString()},
           {u"instructions"_s, step.at(1).toString()},
-          {u"expanded"_s, expanded.contains(i)},
           {u"actions"_s, actions},
       });
     }
-  } else {
-    heading_text_.clear();
-    count_text_.clear();
   }
 
   emit stateChanged();

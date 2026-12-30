@@ -71,11 +71,6 @@ int ParseInt(const QString& text) {
   return ok ? v : 0;
 }
 
-QString FieldTextOrQ(const QString& text) {
-  const QString trimmed = text.trimmed();
-  return trimmed.isEmpty() ? u"?"_s : trimmed;
-}
-
 QString NoteName(double hz) {
   for (const auto& preset : kFrequencies) {
     if (preset.note && std::abs(hz - preset.hz) <= 1.0) {
@@ -83,16 +78,6 @@ QString NoteName(double hz) {
     }
   }
   return {};
-}
-
-QString AudioCodecLabel(AudioCodec codec) {
-  if (codec == AUDIO_CODEC_PCM16) {
-    return u"PCM16"_s;
-  }
-  if (codec == AUDIO_CODEC_PCM8) {
-    return u"PCM8"_s;
-  }
-  return u"ADPCM"_s;
 }
 
 std::pair<double, QString> ComputeRatioLevel(double value, double limit) {
@@ -349,9 +334,17 @@ void ToneViewModel::toggleAudioStream() {
 
 void ToneViewModel::stopTone() { controller_->stop(); }
 
-void ToneViewModel::requestEmergencyStop() { emit emergencyStopRequested(); }
+QString ToneViewModel::voltsName() const {
+  return playing_ ? u"合计电压"_s : u"下一音电压"_s;
+}
 
-void ToneViewModel::requestRecovery() { emit recoveryRequested(); }
+QString ToneViewModel::rippleName() const {
+  return playing_ ? u"合计纹波"_s : u"下一音纹波"_s;
+}
+
+QString ToneViewModel::audioFileName() const {
+  return QFileInfo(audio_file_path_.trimmed()).fileName();
+}
 
 void ToneViewModel::updateProgressFields(
     const ToneController::Snapshot& state) {
@@ -366,7 +359,7 @@ void ToneViewModel::updateProgressFields(
                                           0.0, 1.0)
                              : 0.0;
     const QString sec =
-        active ? u"%1s"_s.arg(ch.remainingMs / 1000.0, 0, 'f', 2) : u"—"_s;
+        active ? u"%1 s"_s.arg(ch.remainingMs / 1000.0, 0, 'f', 1) : QString{};
     next_ch.append(QVariantMap{
         {u"ratio"_s, ratio},
         {u"secondsText"_s, sec},
@@ -381,19 +374,15 @@ void ToneViewModel::updateProgressFields(
           : 0.0;
   audio_time_text_ = st.active ? u"%1 / %2 s"_s.arg(st.elapsedS, 0, 'f', 1)
                                      .arg(st.totalDurationS, 0, 'f', 1)
-                               : u"0.0 / 0.0 s"_s;
-  const auto [buf_ratio, buf_level] = ComputeRatioLevel(
-      st.active ? st.bufferedSamples : 0.0, std::max(1, st.capacitySamples));
-  audio_buffer_ratio_ = buf_ratio;
-  audio_buffer_level_ = buf_level;
-  audio_telemetry_text_ = st.active
-                              ? u"缓冲 %1/%2 · 欠载 %3 · 丢包 %4 · 热限 %5%"_s
-                                    .arg(st.bufferedSamples)
-                                    .arg(st.capacitySamples)
-                                    .arg(st.underruns)
-                                    .arg(st.drops)
-                                    .arg(qRound(st.thermalScale * 100.0))
-                              : u"缓冲 0/1024 · 欠载 0 · 丢包 0 · 热限 100%"_s;
+                               : QString{};
+  audio_telemetry_text_ =
+      st.active
+          ? u"缓冲 %1/%2，欠载 %3，丢包 %4，热限 %5%"_s.arg(st.bufferedSamples)
+                .arg(st.capacitySamples)
+                .arg(st.underruns)
+                .arg(st.drops)
+                .arg(qRound(st.thermalScale * 100.0))
+          : QString{};
 }
 
 void ToneViewModel::refreshProgress() {
@@ -417,79 +406,39 @@ void ToneViewModel::refresh() {
   const bool can_attempt = state.connected && state.supported &&
                            !state.unknown && state.ready && !state.busy;
 
-  capability_badge_ =
-      state.stream.active ? (state.stream.dAxis ? u"实时流 · d 轴注入"_s
-                                                : u"实时流 · q 轴注入"_s)
-      : state.connected && !state.supported ? u"音频能力不可用"_s
-                                            : u"4 通道 · q/d 轴注入"_s;
-  if (state.unknown) {
-    readiness_text_ = u"输出状态未知"_s;
-  } else if (!state.connected) {
-    readiness_text_ = u"未连接"_s;
-  } else if (state.stream.preparing) {
-    readiness_text_ = u"音频预处理中"_s;
-  } else if (state.busy) {
-    readiness_text_ = u"指令处理中"_s;
-  } else if (state.stream.active) {
-    readiness_text_ = state.stream.releasing ? u"音频流释放中"_s
-                      : state.stream.priming ? u"音频流缓冲中"_s
-                                             : u"实时播放中"_s;
-  } else if (active_count > 0) {
-    readiness_text_ = u"发声中 · %1 通道"_s.arg(active_count);
-  } else if (state.reportedActive) {
-    readiness_text_ = u"设备报告音频活动"_s;
-  } else {
-    readiness_text_ = state.ready ? u"设备就绪"_s : u"设备待就绪"_s;
-  }
+  playing_ = active_count > 0 || state.stream.active;
   can_stop_ = state.canStop && state.outputLocked;
-  can_emergency_stop_ = state.connected;
-
-  QString notice;
-  if (state.unknown) {
-    notice = u"已禁止发送音频，请先独立断电并只读核对。"_s;
-  } else if (state.connected && !state.supported) {
-    notice = u"当前固件未启用音频功能（fw < 5 或 info.audio=false）。"_s;
-  } else if (state.connected && !state.ready && !state.busy) {
-    notice = state.reason.isEmpty() ? u"设备尚未就绪。"_s
-                                    : u"设备尚未就绪（%1）"_s.arg(state.reason);
-  } else if (state.connected && (state.axisState == u"current" ||
-                                 state.axisState == u"position")) {
-    notice = u"闭环运行中，音频叠加到 q 轴电压前馈。"_s;
-  }
-  banner_message_ = notice;
-  banner_danger_ = state.unknown || (state.connected && !state.supported);
-  recover_visible_ = state.unknown && state.connected;
 
   const bool has_budget = state.connected && state.supported &&
                           !state.unknown && state.parametersKnown;
-  band_context_ =
-      has_budget ? u"PWM/4 · 带宽 %1 Hz"_s.arg(state.bandwidthHz, 0, 'f', 0)
-                 : u"PWM/4"_s;
+  band_context_ = u"PWM 频率的 1/4"_s;
+  band_hint_ =
+      has_budget
+          ? u"低于电流环带宽 %1 Hz 的音会变轻；幅值接近 %2 mV 的音会被 PWM 量化掉。"_s
+                .arg(state.bandwidthHz, 0, 'f', 0)
+                .arg(state.quantFloorV * 1000, 0, 'f', 0)
+          : QString{};
   band_value_ =
-      has_budget ? u"100–%1 Hz"_s.arg(state.maxHz, 0, 'f', 0) : u"— Hz"_s;
-  band_hint_ = has_budget ? u"PWM 量化底限约 %1 mV"_s.arg(
-                                state.quantFloorV * 1000, 0, 'f', 1)
-                          : u"等待读取设备参数"_s;
+      has_budget ? u"100–%1 Hz"_s.arg(state.maxHz, 0, 'f', 0) : u"—"_s;
 
-  const bool active_output = active_count > 0 || state.stream.active;
   const double max_volts = state.maxVolts;
-  const double volts = active_output ? state.activeVolts : custom.totalVolts;
+  const double volts = playing_ ? state.activeVolts : custom.totalVolts;
   const double milliamps =
-      1000 * (active_output ? state.activeRippleA : custom.totalRippleA);
+      1000 * (playing_ ? state.activeRippleA : custom.totalRippleA);
   const double ripple_limit = 1000 * state.rippleLimitA;
   volts_context_ =
       has_budget ? (state.idleBudget ? u"空闲相压 75%"_s : u"闭环相压 25%"_s)
-                 : u"相压预算"_s;
+                 : QString{};
   ripple_context_ =
       has_budget ? (state.idleBudget ? u"空闲限流 75%"_s : u"过流余量 50%"_s)
-                 : u"电流纹波预算"_s;
+                 : QString{};
   volts_value_ =
       has_budget
           ? u"%1 / %2 V"_s.arg(volts, 0, 'f', 2).arg(max_volts, 0, 'f', 2)
-          : u"— V"_s;
+          : u"—"_s;
   ripple_value_ = has_budget ? u"%1 / %2 mA"_s.arg(milliamps, 0, 'f', 0)
                                    .arg(ripple_limit, 0, 'f', 0)
-                             : u"— mA"_s;
+                             : u"—"_s;
   std::tie(volts_ratio_, volts_level_) =
       ComputeRatioLevel(has_budget ? volts : 0.0, max_volts);
   std::tie(ripple_ratio_, ripple_level_) =
@@ -506,39 +455,45 @@ void ToneViewModel::refresh() {
   amp_invalid_ =
       custom.code == u"tone_voltage"_s || custom.code == u"tone_current"_s ||
       (!custom.ok && !freq_invalid_ && !dur_invalid_ && !(custom_volts > 0.0));
-  QString custom_msg;
-  bool custom_invalid = false;
-  if (custom.ok) {
-    custom_msg = u"预检通过 · 估算纹波 %1 mA"_s.arg(custom.worstRippleA * 1000,
-                                                    0, 'f', 0);
-  } else if (custom.code == u"tone_frequency"_s ||
-             custom.code == u"tone_duration"_s ||
-             custom.code == u"tone_voltage"_s ||
-             custom.code == u"tone_current"_s) {
-    custom_msg = custom.message;
-    custom_invalid = true;
-  } else if (freq_invalid_) {
-    custom_msg = u"频率须在 100 Hz 至允许上限内。"_s;
-    custom_invalid = true;
-  } else if (dur_invalid_) {
-    custom_msg = u"单音时长须在 1 至 10000 ms 内。"_s;
-    custom_invalid = true;
-  } else if (amp_invalid_) {
-    custom_msg = u"注入幅值须大于 0 V。"_s;
-    custom_invalid = true;
-  } else if (!can_attempt) {
-    custom_msg = state.busy ? u"指令发送中..."_s
-                            : u"参数就绪 · 连接设备后可发送单音与和弦"_s;
-  } else {
-    custom_msg = custom.message;
-    custom_invalid = true;
-  }
   can_play_tone_ = custom.ok;
-  validation_text_ = custom_msg;
-  validation_invalid_ = custom_invalid;
-  command_preview_ = u"tone %1 %2 %3 %4"_s.arg(selected).arg(
-      FieldTextOrQ(frequency_text_), FieldTextOrQ(amplitude_text_),
-      FieldTextOrQ(duration_text_));
+  const QString custom_error =
+      freq_invalid_  ? u"频率要在 100 Hz 到允许上限之间。"_s
+      : dur_invalid_ ? u"时长要在 1 到 10000 ms 之间。"_s
+      : amp_invalid_
+          ? (custom_volts > 0.0 ? custom.message : u"幅值要大于 0 V。"_s)
+          : QString{};
+  note_tone_.clear();
+  if (state.unknown) {
+    // 原因和处理办法由外壳提示条给出。
+    note_text_ = u"确认输出状态之前不能播放。"_s;
+    note_tone_ = u"danger"_s;
+  } else if (state.connected && !state.supported) {
+    note_text_ = u"当前固件不支持电机音频，需要先升级固件。"_s;
+    note_tone_ = u"danger"_s;
+  } else if (!custom_error.isEmpty() && !playing_ && !state.busy) {
+    note_text_ = custom_error;
+    note_tone_ = u"danger"_s;
+  } else if (!state.connected) {
+    note_text_ = u"还没有连接板卡，先到设备页连接。"_s;
+  } else if (state.busy) {
+    note_text_ =
+        state.message.isEmpty() ? u"正在等待设备应答。"_s : state.message;
+  } else if (!state.ready) {
+    note_text_ = state.reason.isEmpty()
+                     ? u"设备还没有就绪。"_s
+                     : u"设备还没有就绪：%1。"_s.arg(state.reason);
+    note_tone_ = u"warn"_s;
+  } else if (!state.message.isEmpty()) {
+    note_text_ = state.message;
+  } else if (state.axisState == u"current" || state.axisState == u"position") {
+    note_text_ = u"闭环正在运行，声音叠加在 q 轴电压上。"_s;
+  } else if (custom.ok) {
+    note_text_ = u"可以播放，估算纹波 %1 mA。"_s.arg(custom.worstRippleA * 1000,
+                                                     0, 'f', 0);
+  } else {
+    note_text_ = custom.message;
+    note_tone_ = u"warn"_s;
+  }
 
   presets_enabled_ = can_attempt;
   scale_keys_.clear();
@@ -557,7 +512,7 @@ void ToneViewModel::refresh() {
       scale_keys_.append(QVariantMap{
           {u"hz"_s, preset.hz},
           {u"note"_s, note},
-          {u"label"_s, u"%1\n%2 Hz"_s.arg(note).arg(preset.hz)},
+          {u"label"_s, u"%1 Hz"_s.arg(preset.hz)},
           {u"playing"_s, playing},
       });
     } else {
@@ -592,31 +547,24 @@ void ToneViewModel::refresh() {
     });
   }
 
-  channel_count_text_ = state.unknown
-                            ? u"活动状态未知"_s
-                            : u"%1 / 4 活动 · 本地估算"_s.arg(active_count);
+  channel_count_text_ = state.unknown      ? u"状态未知"_s
+                        : active_count > 0 ? u"%1 个在响"_s.arg(active_count)
+                                           : u"全部空闲"_s;
   channels_.clear();
   for (int i = 0; i < static_cast<int>(state.channels.size()); ++i) {
     const auto& ch = state.channels[i];
     const bool active = ch.active && !state.unknown;
     const bool releasing = ch.releasing && !state.unknown;
-    const QString freq_text =
-        state.unknown ? u"未知"_s
-        : releasing   ? u"释放中"_s
-        : active
-            ? u"%1%2 Hz"_s.arg(NoteName(ch.note.hz)).arg(ch.note.hz, 0, 'f', 0)
-            : u"空闲"_s;
-    const QString detail_text =
-        (active || releasing) ? u"%1V · %2mA"_s.arg(ch.note.volts, 0, 'f', 2)
-                                    .arg(ch.rippleA * 1000, 0, 'f', 0)
+    const QString text =
+        state.unknown         ? u"未知"_s
+        : active || releasing ? u"%1%2 Hz，%3 V"_s.arg(NoteName(ch.note.hz))
+                                    .arg(ch.note.hz, 0, 'f', 0)
+                                    .arg(ch.note.volts, 0, 'f', 2)
         : ch.hasNote          ? u"上次 %1 Hz"_s.arg(ch.note.hz, 0, 'f', 0)
-                              : u"尚未播放"_s;
+                              : u"还没有播放"_s;
     channels_.append(QVariantMap{
-        {u"index"_s, i},
-        {u"title"_s, u"● CH %1"_s.arg(i)},
         {u"active"_s, active || releasing},
-        {u"frequencyText"_s, freq_text},
-        {u"detailText"_s, detail_text},
+        {u"text"_s, text},
         {u"canReplay"_s, can_attempt && ch.hasNote},
     });
   }
@@ -646,41 +594,28 @@ void ToneViewModel::refresh() {
   stream_cfg.minHz = ParseDouble(audio_min_hz_text_);
   const auto stream_check = controller_->checkAudioStream(stream_cfg);
   const auto& st = state.stream;
+  audio_supported_ = !state.supported || state.audioStreamSupported;
+  audio_active_ = st.active;
   audio_locked_ = st.active || st.preparing;
-  audio_play_text_ = st.active      ? u"停止音频"_s
+  audio_play_text_ = st.active      ? u"停止播放"_s
                      : st.preparing ? u"取消准备"_s
-                                    : u"播放音频"_s;
+                                    : u"播放"_s;
   can_play_audio_ =
       st.active ? state.canStop : (st.preparing ? true : stream_check.ok);
-  QString stream_msg;
-  bool stream_invalid = false;
+  audio_validation_invalid_ = !audio_locked_ && can_attempt && !stream_check.ok;
   if (st.active) {
-    stream_msg = u"实时流 · %1 Hz · %2 · 纹波 %3 mA"_s.arg(st.sampleRateHz)
-                     .arg(AudioCodecLabel(st.codec))
-                     .arg(st.rippleA * 1000.0, 0, 'f', 0);
+    audio_validation_text_ =
+        u"正在播放，估算纹波 %1 mA。"_s.arg(st.rippleA * 1000.0, 0, 'f', 0);
   } else if (st.preparing) {
-    stream_msg = u"正在后台解码与重采样：%1..."_s.arg(st.fileName);
-  } else if (stream_check.code == u"audio_can"_s) {
-    stream_msg = stream_check.message;
-    stream_invalid = true;
-  } else if (stream_cfg.filePath.isEmpty()) {
-    stream_msg = u"未选择音频文件 · 支持 WAV / M4A 自动重采样"_s;
-  } else if (!can_attempt) {
-    stream_msg = u"已选 %1 · %2 Hz · 连接后可推流"_s
-                     .arg(QFileInfo(stream_cfg.filePath).fileName())
-                     .arg(stream_cfg.sampleRateHz);
+    audio_validation_text_ = u"正在解码和重采样…"_s;
+  } else if (audio_validation_invalid_) {
+    audio_validation_text_ = stream_check.message;
   } else if (stream_check.ok) {
-    stream_msg = u"流预检通过 · %1 Hz · 估算纹波 %2 / %3 mA · 相压上限 %4 V"_s
-                     .arg(stream_cfg.sampleRateHz)
-                     .arg(stream_check.worstRippleA * 1000.0, 0, 'f', 0)
-                     .arg(state.rippleLimitA * 1000.0, 0, 'f', 0)
-                     .arg(state.maxVolts, 0, 'f', 2);
+    audio_validation_text_ = u"可以播放，估算纹波 %1 mA。"_s.arg(
+        stream_check.worstRippleA * 1000.0, 0, 'f', 0);
   } else {
-    stream_msg = stream_check.message;
-    stream_invalid = true;
+    audio_validation_text_.clear();
   }
-  audio_validation_text_ = stream_msg;
-  audio_validation_invalid_ = stream_invalid;
   const bool check_fields = !audio_locked_ && can_attempt;
   audio_rate_invalid_ =
       check_fields && (stream_check.code == u"audio_sample_rate"_s ||
@@ -702,40 +637,27 @@ void ToneViewModel::refresh() {
     int total_ms = 0;
     QVariantList notes;
     for (int n = 0; n < sequence.size(); ++n) {
-      total_ms += sequence[n].durationMs;
       notes.append(QVariantMap{
+          {u"startMs"_s, total_ms},
           {u"hz"_s, sequence[n].hz},
           {u"durationMs"_s, sequence[n].durationMs},
           {u"playing"_s, playing && state.melodyStep == n},
       });
+      total_ms += sequence[n].durationMs;
     }
-    const QString check_text =
-        !can_attempt
-            ? u"%1 音阶 · 共 %2 ms"_s.arg(sequence.size()).arg(total_ms)
-        : check.ok ? u"纹波 %1 mA · 共 %2 ms"_s
-                         .arg(check.worstRippleA * 1000, 0, 'f', 0)
-                         .arg(total_ms)
-                   : check.message;
+    const bool invalid = can_attempt && !check.ok;
     melodies_.append(QVariantMap{
         {u"id"_s, id},
         {u"name"_s, QString::fromUtf16(kMelodies[i].name)},
         {u"notes"_s, notes},
         {u"playing"_s, playing},
         {u"enabled"_s, can_attempt && state.melodySupported},
-        {u"checkText"_s, check_text},
-        {u"checkInvalid"_s, can_attempt && !check.ok},
+        {u"text"_s,
+         invalid ? check.message
+                 : u"%1 个音，共 %2 ms"_s.arg(sequence.size()).arg(total_ms)},
+        {u"invalid"_s, invalid},
     });
   }
-
-  const QString axis = state.axisState.isEmpty() ? u"—"_s : state.axisState;
-  const QString link = !state.connected  ? u"未连接"_s
-                       : state.simulated ? u"模拟"_s
-                       : state.can       ? u"CAN ISO-TP"_s
-                                         : u"串口 ASCII"_s;
-  axis_state_text_ = u"%1 · %2"_s.arg(axis, link);
-  last_command_text_ = state.lastCommand.isEmpty() ? u"—"_s : state.lastCommand;
-  feedback_text_ = state.message;
-  feedback_invalid_ = state.unknown;
 
   updateProgressFields(state);
   emit stateChanged();

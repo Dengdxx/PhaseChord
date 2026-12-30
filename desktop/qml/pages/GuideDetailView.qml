@@ -4,43 +4,42 @@ import QtQuick.Controls.Basic as T
 import QtQuick.Layouts
 import PhaseChord
 
-Item {
+// 排查页的板上位置：要量哪两点、在板子哪里、怎么量。
+Rectangle {
     id: root
     objectName: "guideDetailView"
     property ThemeManager theme: PcTheme
     required property HardwareGuideViewModel viewModel
+    // 与排查步骤并排显示时为 true，此时关闭只是收起本栏。
+    property bool split: false
 
-    readonly property bool narrow: width > 0 && width < 860
-    readonly property int sideMargin: narrow ? 12 : 16
-    readonly property int maxContentWidth: 960
+    readonly property bool narrow: width > 0 && width < 620
     readonly property bool boardLocated: root.viewModel.hasScene && !root.viewModel.wrongFace
+
+    radius: 9
+    color: theme.surface
+    border.width: 1
+    border.color: theme.panelLine
 
     Flickable {
         anchors.fill: parent
+        anchors.margins: 1
         contentWidth: width
-        contentHeight: detailCol.implicitHeight + 24
+        contentHeight: detailCol.implicitHeight + 36
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         T.ScrollBar.vertical: T.ScrollBar {}
 
         ColumnLayout {
             id: detailCol
-            x: Math.max(root.sideMargin, (root.width - Math.min(root.maxContentWidth, root.width - 2 * root.sideMargin)) * 0.5)
-            y: 4
-            width: Math.min(root.maxContentWidth, Math.max(240, root.width - 2 * root.sideMargin))
-            spacing: 14
+            x: 18
+            y: 18
+            width: parent.width - 36
+            spacing: 12
 
-            // 返回栏 + 任务标题 + 测项下拉框
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 16
-
-                PcButton {
-                    objectName: "guideBack"
-                    Layout.alignment: Qt.AlignTop
-                    text: "← 返回"
-                    onClicked: root.viewModel.goBack()
-                }
+                spacing: 12
 
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -51,7 +50,7 @@ Item {
                         Layout.fillWidth: true
                         text: root.viewModel.regionTitle
                         color: root.theme.mutedText
-                        font.pixelSize: 12
+                        font.pixelSize: 13
                         wrapMode: Text.WordWrap
                         T.ToolTip.visible: regionHover.hovered && root.viewModel.regionTooltip.length > 0
                         T.ToolTip.text: root.viewModel.regionTooltip
@@ -65,25 +64,37 @@ Item {
                         text: root.viewModel.taskTitle
                         color: root.theme.titleText
                         font.pixelSize: 18
-                        font.weight: Font.Bold
+                        font.weight: Font.DemiBold
                         wrapMode: Text.WordWrap
                     }
                 }
 
+                PcButton {
+                    objectName: "guideBack"
+                    Layout.alignment: Qt.AlignTop
+                    implicitHeight: 30
+                    text: root.split ? "收起" : "← 返回"
+                    onClicked: root.viewModel.goBack()
+                }
+            }
+
+            RowLayout {
+                visible: root.viewModel.measurementsVisible
+                Layout.fillWidth: true
+                spacing: 10
+
                 Text {
-                    visible: root.viewModel.measurementsVisible
                     text: "测项"
                     color: root.theme.mutedText
-                    font.pixelSize: 13
+                    font.pixelSize: 14
                 }
 
                 PcComboBox {
                     id: measurementsCombo
                     objectName: "guideMeasurements"
-                    visible: root.viewModel.measurementsVisible
                     enabled: !root.viewModel.navLocked
-                    Layout.minimumWidth: 160
-                    Layout.maximumWidth: 320
+                    Layout.fillWidth: true
+                    implicitWidth: 160
                     model: root.viewModel.measurementOptions
                     currentIndex: root.viewModel.selectedMeasurementIndex
                     onActivated: function(idx: int): void {
@@ -100,297 +111,288 @@ Item {
                 }
             }
 
-            // 只读测点定位与检查指导卡片
-            PcCard {
-                headerVisible: false
-                padding: 16
+            RowLayout {
                 Layout.fillWidth: true
+                spacing: 8
 
-                cardContent: [
+                Text {
+                    text: root.viewModel.methodHeading
+                    color: root.theme.panelText
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
+                }
+
+                Item { Layout.fillWidth: true }
+
+                PcButton {
+                    objectName: "guideReferenceToggle"
+                    visible: root.viewModel.referenceToggleVisible
+                    checkable: true
+                    checked: root.viewModel.referenceToggleChecked
+                    activeState: checked
+                    text: "查看参考板图"
+                    onClicked: root.viewModel.setReferenceToggleChecked(!root.viewModel.referenceToggleChecked)
+                }
+            }
+
+            Text {
+                objectName: "guideTaskContext"
+                visible: root.viewModel.taskContextVisible
+                Layout.fillWidth: true
+                text: root.viewModel.taskContext
+                color: root.theme.panelText
+                font.pixelSize: 14
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                objectName: "guideMeasurementDescription"
+                visible: root.viewModel.measurementDescriptionVisible
+                Layout.fillWidth: true
+                text: root.viewModel.measurementDescription
+                color: root.theme.panelText
+                font.pixelSize: 14
+                wrapMode: Text.WordWrap
+            }
+
+            // 只读工程板图区
+            Rectangle {
+                objectName: "guideBoardBox"
+                visible: root.viewModel.boardVisible
+                Layout.fillWidth: true
+                implicitHeight: boardCol.implicitHeight
+                radius: 8
+                color: root.theme.subtleBackground
+                border.width: 1
+                border.color: root.theme.panelLine
+
+                ColumnLayout {
+                    id: boardCol
+                    anchors.fill: parent
+                    spacing: 0
+
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 8
+                        Layout.margins: 8
+                        spacing: 6
 
                         Text {
-                            text: root.viewModel.methodHeading
+                            objectName: "guideBoardTag"
+                            Layout.fillWidth: true
+                            text: root.viewModel.boardTag
                             color: root.theme.panelText
-                            font.pixelSize: 15
-                            font.weight: Font.DemiBold
+                            font.pixelSize: 14
+                            elide: Text.ElideRight
                         }
-
-                        Item { Layout.fillWidth: true }
 
                         PcButton {
-                            objectName: "guideReferenceToggle"
-                            visible: root.viewModel.referenceToggleVisible
+                            objectName: "guideFaceFront"
+                            text: "正面"
                             checkable: true
-                            checked: root.viewModel.referenceToggleChecked
+                            checked: root.viewModel.displayFace === HardwareGuideViewModel.FrontFace
                             activeState: checked
-                            text: "查看参考板图"
-                            onClicked: root.viewModel.setReferenceToggleChecked(!root.viewModel.referenceToggleChecked)
+                            onClicked: root.viewModel.setDisplayFace(HardwareGuideViewModel.FrontFace)
                         }
-                    },
 
-                    Text {
-                        objectName: "guideTaskContext"
-                        visible: root.viewModel.taskContextVisible
-                        Layout.fillWidth: true
-                        text: root.viewModel.taskContext
-                        color: root.theme.panelText
-                        font.pixelSize: 13
-                        wrapMode: Text.WordWrap
-                    },
-
-                    Text {
-                        objectName: "guideMeasurementDescription"
-                        visible: root.viewModel.measurementDescriptionVisible
-                        Layout.fillWidth: true
-                        text: root.viewModel.measurementDescription
-                        color: root.theme.panelText
-                        font.pixelSize: 13
-                        wrapMode: Text.WordWrap
-                    },
-
-                    // 只读工程板图区
-                    Rectangle {
-                        objectName: "guideBoardBox"
-                        visible: root.viewModel.boardVisible
-                        Layout.fillWidth: true
-                        implicitHeight: boardCol.implicitHeight
-                        radius: 8
-                        color: root.theme.subtleBackground
-                        border.width: 1
-                        border.color: root.theme.panelLine
-
-                        ColumnLayout {
-                            id: boardCol
-                            anchors.fill: parent
-                            spacing: 0
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Layout.margins: 8
-                                spacing: 6
-
-                                Text {
-                                    objectName: "guideBoardTag"
-                                    Layout.fillWidth: true
-                                    text: root.viewModel.boardTag
-                                    color: root.theme.panelText
-                                    font.pixelSize: 13
-                                    elide: Text.ElideRight
-                                }
-
-                                PcButton {
-                                    objectName: "guideFaceFront"
-                                    text: "正面"
-                                    checkable: true
-                                    checked: root.viewModel.displayFace === HardwareGuideViewModel.FrontFace
-                                    activeState: checked
-                                    onClicked: root.viewModel.setDisplayFace(HardwareGuideViewModel.FrontFace)
-                                }
-
-                                PcButton {
-                                    objectName: "guideFaceBack"
-                                    text: "背面"
-                                    checkable: true
-                                    checked: root.viewModel.displayFace === HardwareGuideViewModel.BackFace
-                                    activeState: checked
-                                    onClicked: root.viewModel.setDisplayFace(HardwareGuideViewModel.BackFace)
-                                }
-
-                                PcButton {
-                                    objectName: "guideZoomOut"
-                                    visible: root.boardLocated && !root.viewModel.overview
-                                    text: "查看整板"
-                                    checkable: true
-                                    checked: root.viewModel.overview
-                                    activeState: checked
-                                    Accessible.name: "整板视角"
-                                    tooltipText: "整板视角"
-                                    onClicked: root.viewModel.setOverview(true)
-                                }
-
-                                PcButton {
-                                    objectName: "guideZoomIn"
-                                    visible: root.boardLocated && root.viewModel.overview
-                                    text: "查看局部"
-                                    checkable: true
-                                    checked: !root.viewModel.overview
-                                    activeState: checked
-                                    Accessible.name: "局部视角"
-                                    tooltipText: "局部放大"
-                                    onClicked: root.viewModel.setOverview(false)
-                                }
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 0
-
-                                PcbBoardItem {
-                                    id: boardItem
-                                    objectName: "guideDetail"
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 69
-                                    Layout.preferredHeight: root.viewModel.overview ? 276 : 246
-                                    faceAsset: root.viewModel.faceAsset
-                                    faceSize: root.viewModel.faceSize
-                                    overview: root.viewModel.overview
-                                    wrongFace: root.viewModel.wrongFace
-                                    hasScene: root.viewModel.hasScene
-                                    precise: root.viewModel.precise
-                                    roi: root.viewModel.roi
-                                    localView: root.viewModel.localView
-                                    padding: root.viewModel.padding
-                                    redPoint: root.viewModel.redPoint
-                                    redLabel: root.viewModel.redLabel
-                                    blackPoint: root.viewModel.blackPoint
-                                    blackLabel: root.viewModel.blackLabel
-                                    fallbackTextColor: root.theme.mutedText
-                                    Accessible.name: "板卡局部与探头位置"
-                                    Accessible.description: root.viewModel.boardAccessibleDescription
-                                }
-
-                                Item {
-                                    visible: root.boardLocated && !root.viewModel.overview && boardItem.hasImage
-                                    Layout.fillWidth: true
-                                    Layout.preferredWidth: 31
-                                    Layout.preferredHeight: boardItem.Layout.preferredHeight
-
-                                    PcbMinimapItem {
-                                        objectName: "guideMinimap"
-                                        anchors.fill: parent
-                                        faceAsset: root.viewModel.faceAsset
-                                        faceSize: root.viewModel.faceSize
-                                        hasScene: root.viewModel.hasScene
-                                        precise: root.viewModel.precise
-                                        roi: root.viewModel.roi
-                                        borderColor: root.viewModel.minimapBorderColor
-                                        backgroundColor: root.theme.subtleBackground
-                                        Accessible.name: "整板缩略导航"
-                                        Accessible.description: root.viewModel.activeFaceLabel
-                                        T.ToolTip.visible: miniHover.hovered
-                                        T.ToolTip.text: "点击切换整板与局部视图"
-                                        T.ToolTip.delay: 350
-                                        onClicked: root.viewModel.toggleOverview()
-
-                                        HoverHandler {
-                                            id: miniHover
-                                            cursorShape: Qt.PointingHandCursor
-                                        }
-
-                                        Text {
-                                            objectName: "guideActiveFace"
-                                            x: 8
-                                            y: 4
-                                            text: root.viewModel.activeFaceLabel
-                                            color: root.theme.panelText
-                                            font.pixelSize: 11
-                                        }
-                                    }
-                                }
-                            }
-
-                            Text {
-                                objectName: "guideNotice"
-                                Layout.fillWidth: true
-                                Layout.margins: 8
-                                text: root.viewModel.boardNotice
-                                color: root.theme.mutedText
-                                font.pixelSize: 12
-                                wrapMode: Text.WordWrap
-                            }
+                        PcButton {
+                            objectName: "guideFaceBack"
+                            text: "背面"
+                            checkable: true
+                            checked: root.viewModel.displayFace === HardwareGuideViewModel.BackFace
+                            activeState: checked
+                            onClicked: root.viewModel.setDisplayFace(HardwareGuideViewModel.BackFace)
                         }
-                    },
 
-                    // 红黑表笔文字卡片
-                    Rectangle {
-                        objectName: "guideProbeCard"
-                        visible: root.viewModel.probeVisible
-                        Layout.fillWidth: true
-                        implicitHeight: probeRow.implicitHeight + 16
-                        radius: 6
-                        color: root.theme.subtleBackground
-                        border.width: 1
-                        border.color: root.theme.panelLine
-
-                        RowLayout {
-                            id: probeRow
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 12
-                            anchors.topMargin: 8
-                            anchors.bottomMargin: 8
-                            spacing: 8
-
-                            ColumnLayout {
-                                Layout.preferredWidth: 4
-                                Layout.fillHeight: true
-                                spacing: 2
-
-                                Rectangle {
-                                    Layout.preferredWidth: 4
-                                    Layout.fillHeight: true
-                                    Layout.minimumHeight: 6
-                                    radius: 2
-                                    color: "#c84b42"
-                                }
-
-                                Rectangle {
-                                    Layout.preferredWidth: 4
-                                    Layout.fillHeight: true
-                                    Layout.minimumHeight: 6
-                                    radius: 2
-                                    color: "#2b302c"
-                                }
-                            }
-
-                            Text {
-                                objectName: "guideProbeDetails"
-                                Layout.fillWidth: true
-                                text: root.viewModel.probeDetails
-                                color: root.theme.panelText
-                                font.pixelSize: 13
-                                wrapMode: Text.WordWrap
-                            }
+                        PcButton {
+                            objectName: "guideZoomOut"
+                            visible: root.boardLocated && !root.viewModel.overview
+                            text: "查看整板"
+                            checkable: true
+                            checked: root.viewModel.overview
+                            activeState: checked
+                            Accessible.name: "整板视角"
+                            tooltipText: "整板视角"
+                            onClicked: root.viewModel.setOverview(true)
                         }
-                    },
 
-                    Text {
-                        objectName: "guideInstructions"
-                        Layout.fillWidth: true
-                        text: root.viewModel.instructions
-                        color: root.theme.panelText
-                        font.pixelSize: 13
-                        wrapMode: Text.WordWrap
-                    },
-
-                    Rectangle {
-                        objectName: "guideSubtleBox"
-                        visible: root.viewModel.referenceInfoVisible
-                        Layout.fillWidth: true
-                        implicitHeight: refInfoText.implicitHeight + 20
-                        radius: 6
-                        color: root.theme.subtleBackground
-                        border.width: 1
-                        border.color: root.theme.panelLine
-
-                        Text {
-                            id: refInfoText
-                            objectName: "guideReferenceInfo"
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            anchors.topMargin: 10
-                            anchors.bottomMargin: 10
-                            text: root.viewModel.referenceInfo
-                            color: root.theme.mutedText
-                            font.pixelSize: 12
-                            wrapMode: Text.WordWrap
+                        PcButton {
+                            objectName: "guideZoomIn"
+                            visible: root.boardLocated && root.viewModel.overview
+                            text: "查看局部"
+                            checkable: true
+                            checked: !root.viewModel.overview
+                            activeState: checked
+                            Accessible.name: "局部视角"
+                            tooltipText: "局部放大"
+                            onClicked: root.viewModel.setOverview(false)
                         }
                     }
-                ]
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 0
+
+                        PcbBoardItem {
+                            id: boardItem
+                            objectName: "guideDetail"
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 69
+                            Layout.preferredHeight: root.viewModel.overview ? 276 : 246
+                            faceAsset: root.viewModel.faceAsset
+                            faceSize: root.viewModel.faceSize
+                            overview: root.viewModel.overview
+                            wrongFace: root.viewModel.wrongFace
+                            hasScene: root.viewModel.hasScene
+                            precise: root.viewModel.precise
+                            roi: root.viewModel.roi
+                            localView: root.viewModel.localView
+                            padding: root.viewModel.padding
+                            redPoint: root.viewModel.redPoint
+                            redLabel: root.viewModel.redLabel
+                            blackPoint: root.viewModel.blackPoint
+                            blackLabel: root.viewModel.blackLabel
+                            fallbackTextColor: root.theme.mutedText
+                            Accessible.name: "板卡局部与探头位置"
+                            Accessible.description: root.viewModel.boardAccessibleDescription
+                        }
+
+                        Item {
+                            visible: !root.narrow && root.boardLocated && !root.viewModel.overview && boardItem.hasImage
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 31
+                            Layout.preferredHeight: boardItem.Layout.preferredHeight
+
+                            PcbMinimapItem {
+                                objectName: "guideMinimap"
+                                anchors.fill: parent
+                                faceAsset: root.viewModel.faceAsset
+                                faceSize: root.viewModel.faceSize
+                                hasScene: root.viewModel.hasScene
+                                precise: root.viewModel.precise
+                                roi: root.viewModel.roi
+                                borderColor: root.viewModel.minimapBorderColor
+                                backgroundColor: root.theme.subtleBackground
+                                Accessible.name: "整板缩略导航"
+                                Accessible.description: root.viewModel.activeFaceLabel
+                                T.ToolTip.visible: miniHover.hovered
+                                T.ToolTip.text: "点击切换整板与局部视图"
+                                T.ToolTip.delay: 350
+                                onClicked: root.viewModel.toggleOverview()
+
+                                HoverHandler {
+                                    id: miniHover
+                                    cursorShape: Qt.PointingHandCursor
+                                }
+
+                                Text {
+                                    objectName: "guideActiveFace"
+                                    x: 8
+                                    y: 4
+                                    text: root.viewModel.activeFaceLabel
+                                    color: root.theme.panelText
+                                    font.pixelSize: 12
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        objectName: "guideNotice"
+                        Layout.fillWidth: true
+                        Layout.margins: 8
+                        text: root.viewModel.boardNotice
+                        color: root.theme.mutedText
+                        font.pixelSize: 13
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+
+            // 红黑表笔文字卡片
+            Rectangle {
+                objectName: "guideProbeCard"
+                visible: root.viewModel.probeVisible
+                Layout.fillWidth: true
+                implicitHeight: probeRow.implicitHeight + 16
+                radius: 6
+                color: root.theme.subtleBackground
+                border.width: 1
+                border.color: root.theme.panelLine
+
+                RowLayout {
+                    id: probeRow
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 12
+                    anchors.topMargin: 8
+                    anchors.bottomMargin: 8
+                    spacing: 8
+
+                    ColumnLayout {
+                        Layout.preferredWidth: 4
+                        Layout.fillHeight: true
+                        spacing: 2
+
+                        Rectangle {
+                            Layout.preferredWidth: 4
+                            Layout.fillHeight: true
+                            Layout.minimumHeight: 6
+                            radius: 2
+                            color: "#c84b42"
+                        }
+
+                        Rectangle {
+                            Layout.preferredWidth: 4
+                            Layout.fillHeight: true
+                            Layout.minimumHeight: 6
+                            radius: 2
+                            color: "#2b302c"
+                        }
+                    }
+
+                    Text {
+                        objectName: "guideProbeDetails"
+                        Layout.fillWidth: true
+                        text: root.viewModel.probeDetails
+                        color: root.theme.panelText
+                        font.pixelSize: 14
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+
+            Text {
+                objectName: "guideInstructions"
+                Layout.fillWidth: true
+                text: root.viewModel.instructions
+                color: root.theme.panelText
+                font.pixelSize: 14
+                wrapMode: Text.WordWrap
+            }
+
+            Rectangle {
+                objectName: "guideSubtleBox"
+                visible: root.viewModel.referenceInfoVisible
+                Layout.fillWidth: true
+                implicitHeight: refInfoText.implicitHeight + 20
+                radius: 6
+                color: root.theme.subtleBackground
+                border.width: 1
+                border.color: root.theme.panelLine
+
+                Text {
+                    id: refInfoText
+                    objectName: "guideReferenceInfo"
+                    anchors.fill: parent
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    anchors.topMargin: 10
+                    anchors.bottomMargin: 10
+                    text: root.viewModel.referenceInfo
+                    color: root.theme.mutedText
+                    font.pixelSize: 13
+                    wrapMode: Text.WordWrap
+                }
             }
         }
     }

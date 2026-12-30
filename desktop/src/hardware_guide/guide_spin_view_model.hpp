@@ -27,8 +27,7 @@
 
 class AppearanceTheme;
 
-/** @brief 驱动 GuideSpinView.qml 与 SpinBenchDialog.qml
- * 的状态及实时波形控制器。 */
+/** @brief 驱动 GuideSpinView.qml 的状态及实时波形控制器。 */
 class GuideSpinViewModel final : public QObject {
   Q_OBJECT
   QML_ELEMENT
@@ -48,7 +47,6 @@ class GuideSpinViewModel final : public QObject {
 
   // 模式、视图与锁状态
   Q_PROPERTY(int mode READ mode NOTIFY stateChanged)
-  Q_PROPERTY(QString modeTagText READ modeTagText NOTIFY stateChanged)
   Q_PROPERTY(int targetStackIndex READ targetStackIndex NOTIFY stateChanged)
   Q_PROPERTY(int outerView READ outerView NOTIFY stateChanged)
   Q_PROPERTY(bool supportsCascade READ supportsCascade NOTIFY stateChanged)
@@ -158,47 +156,35 @@ class GuideSpinViewModel final : public QObject {
   Q_PROPERTY(bool showSharedExcite READ showSharedExcite NOTIFY stateChanged)
 
   // 停机态参数账本与弹窗状态
-  Q_PROPERTY(QString paramsTitle READ paramsTitle NOTIFY paramsUiChanged)
   Q_PROPERTY(QString paramsSyncText READ paramsSyncText NOTIFY paramsUiChanged)
   Q_PROPERTY(
       bool paramsSyncAttention READ paramsSyncAttention NOTIFY paramsUiChanged)
   Q_PROPERTY(
       QString paramsSyncTooltip READ paramsSyncTooltip NOTIFY paramsUiChanged)
-  Q_PROPERTY(QString dialogSyncText READ dialogSyncText NOTIFY paramsUiChanged)
   Q_PROPERTY(
-      bool dialogSyncAttention READ dialogSyncAttention NOTIFY paramsUiChanged)
-  Q_PROPERTY(
-      QString dialogSyncTooltip READ dialogSyncTooltip NOTIFY paramsUiChanged)
-  Q_PROPERTY(QString dialogNoteText READ dialogNoteText NOTIFY paramsUiChanged)
+      QString paramsErrorText READ paramsErrorText NOTIFY paramsUiChanged)
+  Q_PROPERTY(int modeDirtyCount READ modeDirtyCount NOTIFY paramsUiChanged)
+  Q_PROPERTY(int benchDirtyCount READ benchDirtyCount NOTIFY paramsUiChanged)
+  Q_PROPERTY(int dirtyCount READ dirtyCount NOTIFY paramsUiChanged)
   Q_PROPERTY(bool canEditRam READ canEditRam NOTIFY paramsUiChanged)
   Q_PROPERTY(bool canApplyParams READ canApplyParams NOTIFY paramsUiChanged)
-  Q_PROPERTY(bool canApplyBench READ canApplyBench NOTIFY paramsUiChanged)
-  Q_PROPERTY(bool canResetParams READ canResetParams NOTIFY paramsUiChanged)
-  Q_PROPERTY(bool canSaveFlash READ canSaveFlash NOTIFY paramsUiChanged)
-  Q_PROPERTY(
-      QString saveFlashTooltip READ saveFlashTooltip NOTIFY paramsUiChanged)
   Q_PROPERTY(bool velDirectActive READ velDirectActive NOTIFY paramsUiChanged)
   Q_PROPERTY(bool cascadeVisible READ cascadeVisible NOTIFY paramsUiChanged)
   Q_PROPERTY(bool singleVisible READ singleVisible NOTIFY paramsUiChanged)
-  Q_PROPERTY(
-      bool sharedOuterVisible READ sharedOuterVisible NOTIFY paramsUiChanged)
   Q_PROPERTY(
       QString readonlyRampText READ readonlyRampText NOTIFY paramsUiChanged)
   Q_PROPERTY(QString readonlyWatchdogText READ readonlyWatchdogText NOTIFY
                  paramsUiChanged)
   Q_PROPERTY(
-      QString benchSummaryText READ benchSummaryText NOTIFY paramsUiChanged)
-  Q_PROPERTY(bool benchDialogOpen READ benchDialogOpen WRITE setBenchDialogOpen
-                 NOTIFY paramsUiChanged)
-  Q_PROPERTY(bool saveFlashConfirmOpen READ saveFlashConfirmOpen NOTIFY
-                 paramsUiChanged)
+      bool benchTab READ benchTab WRITE setBenchTab NOTIFY paramsUiChanged)
 
   // 安全确认与启停
   Q_PROPERTY(bool confirmChecked READ confirmChecked NOTIFY stateChanged)
   Q_PROPERTY(bool confirmEnabled READ confirmEnabled NOTIFY stateChanged)
   Q_PROPERTY(bool canStart READ canStart NOTIFY stateChanged)
   Q_PROPERTY(bool canStop READ canStop NOTIFY stateChanged)
-  Q_PROPERTY(bool canEstop READ canEstop NOTIFY stateChanged)
+  Q_PROPERTY(bool stopping READ stopping NOTIFY stateChanged)
+  Q_PROPERTY(bool bannerInShell READ bannerInShell NOTIFY stateChanged)
 
   // 右侧示波控制与图例配色
   Q_PROPERTY(double scopeWindowSec READ scopeWindowSec NOTIFY scopeUiChanged)
@@ -351,7 +337,6 @@ class GuideSpinViewModel final : public QObject {
   QVariantList impPresets() const { return imp_presets_; }
 
   int mode() const { return static_cast<int>(mode_); }
-  QString modeTagText() const;
   int targetStackIndex() const { return isImpedanceView() ? 3 : mode(); }
   int outerView() const { return static_cast<int>(effectiveOuterView()); }
   bool supportsCascade() const;
@@ -442,36 +427,38 @@ class GuideSpinViewModel final : public QObject {
   bool outerStepPeriodVisible() const;
   bool showSharedExcite() const { return mode_ != guide::SpinMode::Outer; }
 
-  QString paramsTitle() const { return params_title_; }
   QString paramsSyncText() const { return params_sync_text_; }
   bool paramsSyncAttention() const { return params_sync_attention_; }
   QString paramsSyncTooltip() const { return params_sync_tooltip_; }
-  QString dialogSyncText() const { return dialog_sync_text_; }
-  bool dialogSyncAttention() const { return dialog_sync_attention_; }
-  QString dialogSyncTooltip() const { return dialog_sync_tooltip_; }
-  QString dialogNoteText() const { return dialog_note_text_; }
+  /** 最近一次写入失败的完整原因，成功或重新编辑后清空。 */
+  QString paramsErrorText() const;
+  /** 改了还没写入 RAM 的项数：当前模式、台架，以及两者合计。 */
+  int modeDirtyCount() const { return mode_dirty_count_; }
+  int benchDirtyCount() const { return bench_dirty_count_; }
+  int dirtyCount() const { return dirty_count_; }
   bool canEditRam() const;
   bool canApplyParams() const { return can_apply_params_; }
-  bool canApplyBench() const { return can_apply_bench_; }
-  bool canResetParams() const { return canEditRam(); }
-  bool canSaveFlash() const { return can_save_flash_; }
-  QString saveFlashTooltip() const { return save_flash_tooltip_; }
   bool velDirectActive() const;
   bool cascadeVisible() const;
   bool singleVisible() const;
-  bool sharedOuterVisible() const { return !isImpedanceView(); }
   QString readonlyRampText() const { return readonly_ramp_text_; }
   QString readonlyWatchdogText() const { return readonly_watchdog_text_; }
-  QString benchSummaryText() const { return bench_summary_text_; }
-  bool benchDialogOpen() const { return bench_dialog_open_; }
-  void setBenchDialogOpen(bool open);
-  bool saveFlashConfirmOpen() const { return save_flash_confirm_open_; }
+  /** 参数表显示台架参数而不是当前模式的参数；开环模式只有台架参数。 */
+  bool benchTab() const {
+    return bench_tab_ || mode_ == guide::SpinMode::OpenLoop;
+  }
+  void setBenchTab(bool shown);
 
   bool confirmChecked() const { return confirm_checked_; }
   bool confirmEnabled() const { return !controlsLocked(); }
   bool canStart() const { return can_start_; }
   bool canStop() const { return phase_ == guide::SpinPhase::Running; }
-  bool canEstop() const { return can_estop_; }
+  bool stopping() const { return phase_ == guide::SpinPhase::Stopping; }
+  /** 当前阻断由顶部提示条处理：输出未知或故障锁存。 */
+  bool bannerInShell() const {
+    return unknown_out_ || phase_ == guide::SpinPhase::Uncertain ||
+           (conn_available_ && statusFaulted());
+  }
 
   double scopeWindowSec() const { return scope_window_sec_; }
   int streamRateHz() const { return stream_rate_hz_; }
@@ -583,22 +570,21 @@ class GuideSpinViewModel final : public QObject {
   // 参数编辑器账本
   Q_INVOKABLE double paramDraftValue(const QString& key) const;
   Q_INVOKABLE void setParamDraftValue(const QString& key, double val);
+  /** 设备 RAM 中的当前值；没有读回时为“—”。 */
+  Q_INVOKABLE QString paramRamText(const QString& key) const;
+  Q_INVOKABLE bool paramDirty(const QString& key) const;
   Q_INVOKABLE bool paramCellDisabled(const QString& key) const;
-  Q_INVOKABLE bool feedforwardEnabled(int idx) const;
-  Q_INVOKABLE void setFeedforwardEnabled(int idx, bool enabled);
-  Q_INVOKABLE void resetActiveParams();
-  Q_INVOKABLE void applyActiveParams();
-  Q_INVOKABLE void applyBenchParams();
-  Q_INVOKABLE void openBenchDialog();
-  Q_INVOKABLE void requestSaveToFlash();
-  Q_INVOKABLE void confirmSaveToFlash();
-  Q_INVOKABLE void cancelSaveToFlash();
+  /** 放弃当前模式与台架参数里还没写入的新值。 */
+  Q_INVOKABLE void resetParams();
+  /** 放弃所有模式里还没写入的新值。 */
+  Q_INVOKABLE void dropParamDrafts();
+  /** 把当前模式与台架参数里的新值写入 RAM。 */
+  Q_INVOKABLE void applyParams();
 
   // 安全确认与运行控制
   Q_INVOKABLE void setConfirmChecked(bool checked);
   Q_INVOKABLE void requestStart();
   Q_INVOKABLE void requestStop();
-  Q_INVOKABLE void requestEmergencyStop();
   Q_INVOKABLE void triggerBannerAction();
   Q_INVOKABLE void requestStatusDetails();
 
@@ -628,6 +614,9 @@ class GuideSpinViewModel final : public QObject {
                          const QJsonObject& readiness);
   void applyLoadedParameters(const QJsonObject& parameters);
   void setParameterWritePending();
+  /** 界面上已修改、尚未写入 RAM 的参数，含其他模式和台架参数。 */
+  QJsonObject allDirtyValues() const;
+  QJsonObject dirtyValues(const QStringList& keys) const;
   void notifyParameterWriteFailed(const QString& summary,
                                   bool verification_uncertain = false);
   void notifyParametersWritten(const QJsonObject& parameters,
@@ -656,12 +645,10 @@ class GuideSpinViewModel final : public QObject {
   void streamRateHzChanged(int hz);
   void relativeMoveRequested(double turns);
   void stopSpinRequested();
-  void emergencyStopRequested();
   void clearFaultRequested();
   void reprobeRequested();
   void readParametersRequested();
   void writeParametersRequested(const QJsonObject& values);
-  void saveToFlashRequested();
   void statusDetailsRequested();
   void setPositionReferenceRequested(double turns);
   void simulationDisturbanceRequested(double torque_nm);
@@ -713,8 +700,9 @@ class GuideSpinViewModel final : public QObject {
   bool openLoopUnsupported() const;
   QString cascadeBlocker(guide::SpinOuterCmd command) const;
   QStringList activeParamKeys() const;
-  QJsonObject dirtyValues(const QStringList& keys) const;
-  bool inlineWriteFeedback(const QStringList& keys) const;
+  /** 参数表两个分页的全部键：当前模式加台架。 */
+  QStringList pageParamKeys() const;
+  bool writeFeedbackHere() const;
   QString parameterReadbackLabel(const QStringList& keys, bool dirty,
                                  bool write_here) const;
   double speedRpsFromUnit(double display_val, SpeedUnit unit) const;
@@ -818,8 +806,7 @@ class GuideSpinViewModel final : public QObject {
   QString link_text_ = QStringLiteral("演练");
 
   bool confirm_checked_ = false;
-  bool bench_dialog_open_ = false;
-  bool save_flash_confirm_open_ = false;
+  bool bench_tab_ = false;
   bool has_run_trace_ = false;
 
   QString imp_preset_id_ = QStringLiteral("spring");
@@ -872,7 +859,6 @@ class GuideSpinViewModel final : public QObject {
   bool write_pending_ = false;
   bool write_confirmed_ = false;
   bool write_uncertain_ = false;
-  bool write_from_bench_ = false;
   QString write_message_;
   QStringList write_origin_keys_;
 
@@ -904,23 +890,16 @@ class GuideSpinViewModel final : public QObject {
   QString imp_wire_text_;
   QString imp_wire_pill_text_ = QStringLiteral("合法可发");
   QString imp_wire_pill_tone_ = QStringLiteral("ok");
-  QString params_title_ = QStringLiteral("电流环参数");
   QString params_sync_text_ = QStringLiteral("未读回");
   bool params_sync_attention_ = false;
   QString params_sync_tooltip_;
-  QString dialog_sync_text_ = QStringLiteral("未读回");
-  bool dialog_sync_attention_ = false;
-  QString dialog_sync_tooltip_;
-  QString dialog_note_text_;
+  int mode_dirty_count_ = 0;
+  int bench_dirty_count_ = 0;
+  int dirty_count_ = 0;
   bool can_apply_params_ = false;
-  bool can_apply_bench_ = false;
-  bool can_save_flash_ = false;
-  QString save_flash_tooltip_;
   QString readonly_ramp_text_;
   QString readonly_watchdog_text_;
-  QString bench_summary_text_;
   bool can_start_ = false;
-  bool can_estop_ = false;
 
   std::array<QColor, 5> legend_colors_{};
   QColor live_dot_color_;

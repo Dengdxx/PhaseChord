@@ -113,10 +113,11 @@ int main(int argc, char** argv) {
   parser.addHelpOption();
   const QCommandLineOption gui(
       u"gui"_s,
-      u"Open device (default), tone, wave, motors, or appearance. The guide alias opens device."_s);
+      u"Open one workbench page (device by default). The guide alias opens device."_s);
   parser.addOption(gui);
   parser.addPositionalArgument(u"page"_s, u"Page to open with --gui."_s,
-                               u"[device|tone|wave|motors|guide|appearance]"_s);
+                               u"[device|calibration|spin|tone|diagnose|wave|"
+                               u"motors|appearance|guide]"_s);
   const QCommandLineOption demo(u"demo"_s,
                                 u"Start in simulated mode (calibrated)."_s,
                                 u"scene"_s, u"calibrated"_s);
@@ -141,15 +142,19 @@ int main(int argc, char** argv) {
   const bool open_motors = page == u"motors"_s;
   const bool open_guide = page == u"guide"_s;
   const bool open_tone = page == u"tone"_s;
+  const int guide_tab = page == u"calibration"_s ? WorkbenchApp::CalibrationTab
+                        : page == u"spin"_s      ? WorkbenchApp::SpinTab
+                        : page == u"diagnose"_s  ? WorkbenchApp::DiagnoseTab
+                                                 : -1;
   // 位置参数只允许与 --gui 搭配，且只能取已知页面名。
   if (pages.size() > 1 ||
       (!pages.isEmpty() &&
        (!parser.isSet(gui) ||
         (page != u"device"_s && page != u"wave"_s && !open_motors &&
-         !open_appearance && !open_guide && !open_tone)))) {
+         !open_appearance && !open_guide && !open_tone && guide_tab < 0)))) {
     std::fputs(
-        "Usage: --gui [device|tone|wave|motors|guide|appearance] or --cli "
-        "[command ...]\n",
+        "Usage: --gui [device|calibration|spin|tone|diagnose|wave|motors|"
+        "appearance|guide] or --cli [command ...]\n",
         stderr);
     return 2;
   }
@@ -180,7 +185,7 @@ int main(int argc, char** argv) {
   const bool open_wave =
       page == u"wave"_s || parser.isSet(wave) || parser.isSet(baseline);
   if ((page == u"device"_s || open_motors || open_appearance || open_guide ||
-       open_tone) &&
+       open_tone || guide_tab >= 0) &&
       open_wave) {
     std::fputs("Waveform options require the wave page.\n", stderr);
     return 2;
@@ -200,6 +205,9 @@ int main(int argc, char** argv) {
   }
   if (open_tone) {
     workbench.showTone();
+  }
+  if (guide_tab >= 0) {
+    workbench.selectTab(guide_tab);
   }
   if (open_guide && !workbench.showHardwareGuide(is_screenshot)) {
     return 2;

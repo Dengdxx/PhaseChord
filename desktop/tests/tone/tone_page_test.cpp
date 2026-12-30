@@ -40,19 +40,6 @@ void WaitFor(Predicate predicate, const char* message) {
   Require(predicate(), message);
 }
 
-bool HasVisualText(QQuickItem* parent, const QString& expected) {
-  if (!parent) return false;
-  if (parent->property("text").toString() == expected) {
-    return true;
-  }
-  for (QQuickItem* child : parent->childItems()) {
-    if (HasVisualText(child, expected)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 QQuickItem* Item(QQuickItem* root, const QString& name) {
   auto* item = FindVisualItem(root, name);
   if (!item) {
@@ -83,9 +70,17 @@ void CheckLayout(QQuickView& view, int width, bool side_by_side) {
               m0_p.x() >= 0 && m0_p.x() + m0->width() <= width &&
               m1_p.x() >= 0 && m1_p.x() + m1->width() <= width,
           "tone control clipped horizontally");
-  Require(side_by_side ? (m0_p.x() > play_p.x() && m1_p.x() > m0_p.x())
-                       : (m0_p.y() > play_p.y() && m1_p.y() > m0_p.y()),
-          "tone panels and melodies did not reflow");
+  Require(m1_p.y() > m0_p.y() &&
+              (side_by_side ? m0_p.x() > play_p.x() : m0_p.y() > play_p.y()),
+          "tone panels did not reflow");
+
+  // 键长表示音高：低音键比高音键长，两端都不超出页面。
+  auto* low = Item(root, u"tonePreset523"_s);
+  auto* high = Item(root, u"tonePreset1047"_s);
+  Require(low->height() > high->height() * 1.8 &&
+              low->mapToScene({0, 0}).x() >= 0 &&
+              high->mapToScene({high->width(), 0}).x() <= width,
+          "scale keys do not show pitch or are clipped");
 }
 
 void CheckActions(ToneViewModel& vm, ToneController& controller,
@@ -93,16 +88,17 @@ void CheckActions(ToneViewModel& vm, ToneController& controller,
   auto* root = view.rootObject();
   Require(root->findChild<QQuickItem*>(u"toneMelodyAmplitude"_s) == nullptr,
           "melody amplitude should be unified into toneAmplitude");
-  Require(
-      controller.snapshot().message.isEmpty() && vm.feedbackText().isEmpty(),
-      "empty tone feedback must stay empty");
+  Require(controller.snapshot().message.isEmpty() && vm.noteTone().isEmpty() &&
+              vm.noteText().contains(u"可以播放"_s),
+          "an idle ready device must say that tones can be played");
 
   // 频率验证：99 Hz 禁用播放、标记 invalid，但不破坏音频文本框焦点
   auto* freq_item = Item(root, u"toneFrequency"_s);
   freq_item->forceActiveFocus();
   vm.setFrequencyText(u"99"_s);
   Require(!vm.canPlayTone() && vm.freqInvalid() &&
-              !vm.validationText().isEmpty() && freq_item->hasActiveFocus(),
+              vm.noteTone() == u"danger"_s &&
+              vm.noteText().contains(u"频率"_s) && freq_item->hasActiveFocus(),
           "frequency validation did not update in place");
   vm.setAmplitudeText(u"0.10"_s);
   vm.setDurationText(u"1500"_s);
@@ -114,7 +110,7 @@ void CheckActions(ToneViewModel& vm, ToneController& controller,
         [&] {
           const auto state = controller.snapshot();
           return !state.outputLocked && !state.busy &&
-                 vm.lastCommandText() == u"tone stop"_s;
+                 state.lastCommand == u"tone stop"_s;
         },
         "soft stop not confirmed");
   };
@@ -128,9 +124,10 @@ void CheckActions(ToneViewModel& vm, ToneController& controller,
       "scale button did not start C5 on channel 0");
   Require(vm.frequencyText() == u"523"_s,
           "scale button did not fill the frequency field");
-  Require(
-      !controller.snapshot().message.isEmpty() && !vm.feedbackText().isEmpty(),
-      "non-empty tone feedback must become visible");
+  Require(!controller.snapshot().message.isEmpty() &&
+              vm.noteText() == controller.snapshot().message && vm.playing() &&
+              vm.voltsName().contains(u"合计"_s),
+          "playback feedback must become visible");
   stopAndWait();
 
   vm.replayChannel(0);
@@ -158,25 +155,13 @@ void CheckActions(ToneViewModel& vm, ToneController& controller,
   Require(!vm.chords().first().toMap().value(u"playing"_s).toBool(),
           "stopped chord must clear playing state");
 
-  // 确认 QML 中存在无多余叹号的实时音频流副标题
-  const bool subtitle_found =
-      HasVisualText(root, u"IMA-ADPCM · PCM8/16 · q/d 轴"_s);
-  Require(subtitle_found,
-          "audio stream card subtitle must state IMA-ADPCM without leading !");
-
   vm.setAmplitudeText(u"0.12"_s);
   vm.playMelody(u"alert"_s);
   WaitFor([&] { return controller.snapshot().melodyId == u"alert"_s; },
           "alert melody did not start");
-  Require(vm.lastCommandText() == u"tone play alert 0.12"_s,
+  Require(controller.snapshot().lastCommand == u"tone play alert 0.12"_s,
           "melody command did not use unified amplitude");
 
-  int estop_count = 0;
-  QObject::connect(&vm, &ToneViewModel::emergencyStopRequested, &vm,
-                   [&] { ++estop_count; });
-  vm.requestEmergencyStop();
-  Require(estop_count == 1,
-          "emergency stop button did not signal the workbench");
   stopAndWait();
 
   // 长音频实时流控件预检与演练推流停止验证
@@ -219,7 +204,12 @@ void CheckActions(ToneViewModel& vm, ToneController& controller,
               vm.audioRateOptions().contains(u"20000 Hz"_s) &&
               vm.audioCodecOptions().contains(u"PCM-16"_s),
           "tone page offers follow-PWM, 20 kHz, and PCM-16 options");
+  auto* play_audio = root->findChild<QQuickItem*>(u"toneAudioPlay"_s);
+  Require(play_audio && !play_audio->isVisible() && vm.audioSupported(),
+          "stream settings must stay hidden until a file is chosen");
   vm.setAudioFilePath(wavFile.fileName());
+  Require(play_audio->isVisible() && !vm.audioFileName().isEmpty(),
+          "choosing a file must reveal the stream settings");
   Require(vm.canPlayAudio(),
           "audio play should enable when valid WAV and params set");
   vm.toggleAudioStream();
@@ -266,14 +256,14 @@ void CheckDisconnectedNeutralHints() {
   SerialSession session;
   ToneController controller(&session);
   ToneViewModel vm(&controller);
-  Require(!vm.validationInvalid() &&
-              !vm.validationText().contains(u"请先连接设备"_s) &&
+  Require(vm.noteTone().isEmpty() && vm.noteText().contains(u"设备页"_s) &&
               !vm.audioValidationInvalid() &&
-              !vm.audioValidationText().contains(u"请先连接设备"_s),
+              vm.audioValidationText().isEmpty(),
           "disconnected tone page must not repeat red connection errors");
   for (const auto& m : vm.melodies()) {
     const auto map = m.toMap();
-    Require(!map.value(u"summary"_s).toString().contains(u"请先连接设备"_s),
+    Require(!map.value(u"invalid"_s).toBool() &&
+                map.value(u"text"_s).toString().contains(u"个音"_s),
             "disconnected melody card must show local summary without error");
   }
 }

@@ -17,6 +17,7 @@
 #include "commissioning/parameter_identification.hpp"
 #include "device/status_readback.hpp"
 #include "hardware_guide/guide_saved_configuration.hpp"
+#include "hardware_guide/guide_spin_view_model_impl.hpp"
 
 using namespace Qt::StringLiterals;
 
@@ -29,74 +30,59 @@ struct CalibrationItemSpec {
   const char16_t* fixture_label;
   const char* fixture_tone;
   const char16_t* owner_label;
-  bool owner_is_host;
   bool optional_step;
   const char16_t* title;
   const char16_t* description;
   const char16_t* setup;
+  const char16_t* doing;
   const char16_t* isolation;
   const char16_t* invalidation;
 };
 
 constexpr std::array<CalibrationItemSpec, 7> kCalibrationItems{{
-    {"sense.zero", "zero", u"阶段 1 · 关桥静态", u"无需工装", "neutral",
-     u"固件内置", false, false, u"三相电流校零",
-     u"关桥零电流状态下测量 A/B/C 三相 ADC 零偏码值（128 "
-     u"个线性窗样本），建立后续全部电流测量基准。",
-     u"保持关桥静止，确认三相实际电流均为零。",
-     u"PWM 全关，无激励、不启用任何补偿。",
-     u"重跑会标记步骤 2（R/L）、3（死区）、5（Kt/摩擦/J）为“建议复测”。"},
-    {"cal.rl", "rl", u"阶段 2 · 锁轴电气", u"只锁一次轴", "lock", u"固件内置",
-     false, false, u"相电阻与相电感",
-     u"先用两档电压和稳态电流差分辨识相电阻，再用电流瞬态和刚测得的相电阻"
-     u"估算相电感。两步连续执行，相电阻失败时不再测相电感。",
-     u"固定电机轴（波动 < 4 码 / 0.088°），核对限压、限流与独立断电条件。",
-     u"开环 αβ 脉冲，不走 dq 伺服与死区补偿；测阻差分自动消去恒定管压降。",
-     u"重跑会标记步骤 3（死区）与步骤 5（Kt/摩擦/J）为“建议复测”。"},
-    {"cal.deadtime", "deadtime", u"阶段 2 · 锁轴电气", u"只锁一次轴", "lock",
-     u"上位机 · 可选", true, true, u"死区电压辨识",
-     u"与步骤 2 共用同一次锁轴装夹，正反双向扫小电流（自动消除电流零偏）"
-     u"拟合 Vβ − R·Iβ 过零跳变台阶，并钳位在硬件理论上限 t_dt × f_pwm × Vbus "
-     u"内。",
-     u"继续保持锁轴，建议在刚测完 R 的恒温状态下执行；也可跳过并沿用默认值。",
-     u"执行前自动临时置 deadtime_comp_v = "
-     u"0，避免旧补偿量叠入测量造成重复补偿。",
-     u"若步骤 5 已完成，重跑会提示复核 Kt 拟合；不影响编码器与齿槽表。"},
-    {"cal.sweep", "sweep", u"阶段 3 · 松轴空载旋转", u"拆夹具一次跑完", "spin",
-     u"固件内置", false, false, u"换相与低阶编码器",
-     u"松轴后正反向扫转，确定编码器方向和换相电角度偏置；勾选误差表时，同一"
-     u"次扫转还会生成保留 1×–4× 谐波的 256 点角度校正表。",
-     u"松开锁轴、核对极对数并卸除外载，确认正反方向均有整圈以上自由旋转空间。",
-     u"开环电压矢量拖动，旁路旧编码器表、齿槽表与前馈；正反均值消去方向摩擦。",
-     u"重跑会强制失效步骤 6（覆盖高阶精修）与步骤 "
-     u"7（停用旧齿槽表），并提示复测步骤 5。"},
-    {"cal.identify", "identify", u"阶段 3 · 松轴空载旋转", u"拆夹具一次跑完",
-     "spin", u"上位机 · 500 Hz 推流", true, false, u"电磁与机械参数辨识",
-     u"走电流环（start current）执行 ±Iq 脉冲拉速 + Iq=0 "
-     u"主动滑行，无需提前填写 Kt 或速度环增益，一次测出 "
-     u"Kt、正反向库仑摩擦与转动惯量 J。",
-     u"保持松轴空载自由旋转，确认无重力或恒定外载（外载会混入摩擦截距）。",
-     u"临时关闭 cogging_enabled = 0 并旁路摩擦/惯量前馈；Iq=0 滑行段免疫 R "
-     u"温漂。",
-     u"不使角度表（步骤 4/6）或按电流（A）存储的齿槽表失效；写入后解锁步骤 6 "
-     u"与 7。"},
-    {"cal.encoder-refine", "encoder_refine", u"阶段 3 · 松轴空载旋转",
-     u"拆夹具一次跑完", "spin", u"固件内置 · 推荐", false, false,
-     u"编码器高阶滑行精修",
-     u"正反向闭环拉速后关桥进入零电流自由滑行，直接测原始码过 64 码格边耗时，"
-     u"保留步骤 4 低阶 1–4×，经锁相 8 点滑行生成 256 点非参数高阶校正表。",
-     u"保持松轴空载自由高速旋转，留足双向滑行减速空间。",
-     u"滑行测量窗口完全关桥（PWM=0, Iq=0），零电流零前馈，免疫电磁力矩与死区。",
-     u"保留原有 direction 与 electrical_offset_rad，强制失效步骤 "
-     u"7（须在本步后重标齿槽）。"},
-    {"algorithm.cogging-calibration", "cogging", u"阶段 3 · 松轴空载旋转",
-     u"拆夹具一次跑完", "spin", u"固件内置 · 推荐", false, false,
-     u"齿槽力矩标定",
-     u"在最终校正后的机械坐标下，正反向变速闭环扫转，在 256 "
-     u"个机械位置学习抵消齿槽力矩所需的补偿电流。",
-     u"确认电流环与闭环控制就绪，卸除周期性外负载并留出双向多圈转动行程。",
-     u"标定期间固件内部关闭旧齿槽表并清零前馈；正反均值消摩擦、扣直流消恒载。",
-     u"流程终点，无下游失效。完成后建议保存到 Flash 并重启读回核对。"},
+    {"sense.zero", "zero", u"关桥静态", u"不用工装", "neutral", u"固件内置",
+     false, u"三相电流校零",
+     u"在关桥零电流下测 A、B、C 三相的 ADC "
+     u"零偏，作为后面所有电流测量的基准。",
+     u"轴静止，三相实际电流为零", u"正在关桥测量，轴不会动",
+     u"PWM 全关，不启用任何补偿。", u"第 2、3、5 步建议复测。"},
+    {"cal.rl", "rl", u"锁轴电气", u"锁紧轴", "lock", u"固件内置", false,
+     u"相电阻与相电感",
+     u"先用两档电压的稳态电流差算相电阻，再用电流瞬态算相电感。电阻失败时不再"
+     u"测电感。",
+     u"电机轴已锁紧，可随时断电", u"正在锁轴通电，轴不应转动",
+     u"开环 αβ 脉冲，不走电流环和死区补偿。", u"第 3、5 步建议复测。"},
+    {"cal.deadtime", "deadtime", u"锁轴电气", u"锁紧轴", "lock",
+     u"上位机，可选", true, u"死区电压辨识",
+     u"和第 2 步共用一次锁轴。正反双向扫小电流，拟合过零处的电压台阶，得出死区"
+     u"补偿。",
+     u"轴仍然锁紧，刚测完相电阻", u"正在锁轴扫小电流，轴不应转动",
+     u"临时把死区补偿清零，失败或取消时自动恢复。", u"第 5 步建议复测。"},
+    {"cal.sweep", "sweep", u"松轴旋转", u"松开锁轴，卸下外载", "spin",
+     u"固件内置", false, u"换相与低阶编码器",
+     u"正反向慢速扫转，确定编码器方向和换相偏置，同时生成保留 1×–4× "
+     u"谐波的角度校正表。",
+     u"已松开锁轴并卸除外载，正反方向都能转一圈以上", u"正在开环扫转，轴会转动",
+     u"开环电压矢量拖动，旁路旧编码器表、齿槽表和前馈。",
+     u"第 6、7 步失效，第 5 步建议复测。"},
+    {"cal.identify", "identify", u"松轴旋转", u"松开锁轴，卸下外载", "spin",
+     u"上位机，500 Hz 推流", false, u"电磁与机械参数辨识",
+     u"用正反 Iq 脉冲拉速，再零电流滑行，一次测出 "
+     u"Kt、正反向摩擦和转动惯量 J，并算出速度环初值。",
+     u"轴空载自由旋转，没有重力或恒定外载", u"正在加速和滑行，轴会快速转动",
+     u"临时关闭齿槽补偿，旁路摩擦和惯量前馈。", u"不影响角度表和齿槽表。"},
+    {"cal.encoder-refine", "encoder_refine", u"松轴旋转", u"松开锁轴，卸下外载",
+     "spin", u"固件内置，推荐", false, u"编码器高阶滑行精修",
+     u"正反向拉速后关桥滑行，按原始码过格的耗时，在第 4 步的基础上补上 5× "
+     u"以上的高阶误差。",
+     u"轴空载，留足双向滑行减速空间", u"正在拉速后关桥滑行，轴会快速转动",
+     u"测量窗口完全关桥，零电流、零前馈。", u"第 7 步失效。"},
+    {"algorithm.cogging-calibration", "cogging", u"松轴旋转",
+     u"松开锁轴，卸下外载", "spin", u"固件内置，推荐", false, u"齿槽力矩标定",
+     u"正反向闭环扫转，在 256 个机械位置学习抵消齿槽力矩的补偿电流。",
+     u"已卸除周期性负载，双向都有多圈行程", u"正在闭环扫转，轴会转动",
+     u"关闭旧齿槽表并清零前馈，正反均值抵消摩擦。",
+     u"这是最后一步标定，没有下游。"},
 }};
 
 struct CalParamSpec {
@@ -191,14 +177,13 @@ QString SummaryForItem(int index, const QJsonObject& params,
                        const QString& flow_state, bool refined_in_session) {
   if (params.isEmpty()) return u"未读回"_s;
   if (flow_state == u"skipped"_s) {
-    return u"已跳过 · %1 V"_s.arg(
-        FormatNumber(params, u"deadtime_comp_v"_s, 1.0, 3));
+    return u"已跳过"_s;
   }
-  if (flow_state == u"invalidated"_s) return u"已失效需重标"_s;
+  if (flow_state == u"invalidated"_s) return u"已失效"_s;
   switch (index) {
     case 0:
       return params[u"current_zero_valid_mask"_s].toInt() == 7 ? u"三相有效"_s
-                                                               : u"待校零"_s;
+                                                               : u"待标定"_s;
     case 1: {
       const bool has_r = params[u"phase_resistance_ohm"_s].toDouble() > 0;
       const bool has_l = params[u"phase_inductance_h"_s].toDouble() > 0;
@@ -221,7 +206,7 @@ QString SummaryForItem(int index, const QJsonObject& params,
       return params[u"torque_constant_nm_per_a"_s].toDouble() > 0
                  ? u"Kt "_s + FormatNumber(
                                   params, u"torque_constant_nm_per_a"_s, 1.0, 4)
-                 : u"待辨识"_s;
+                 : u"待标定"_s;
     case 5:
       return refined_in_session ? u"256 点已精修"_s : u"待精修"_s;
     default:
@@ -291,6 +276,27 @@ bool HasHighOrderEncoderHarmonics(const QJsonObject& snapshot,
   return max_high >= (0.5 / 127.0) || std::sqrt(high_sq) >= (0.8 / 127.0);
 }
 
+/** 每一步实际读取的标定限值。 */
+QStringList LimitKeysForStep(int index) {
+  switch (index) {
+    case 1:
+      return {u"calibration_voltage_v"_s, u"calibration_current_a"_s,
+              u"calibration_settle_s"_s, u"calibration_resistance_target_a"_s,
+              u"calibration_resistance_max_beta_ratio"_s};
+    case 2:
+      return {u"calibration_voltage_v"_s, u"calibration_current_a"_s};
+    case 3:
+      return {u"calibration_voltage_v"_s, u"calibration_current_a"_s,
+              u"calibration_speed_turns_s"_s};
+    case 5:
+      return {u"calibration_current_a"_s};
+    case 6:
+      return {u"calibration_current_a"_s, u"calibration_speed_turns_s"_s};
+    default:
+      return {};
+  }
+}
+
 }  // namespace
 
 GuideCalibrationViewModel::GuideCalibrationViewModel(QObject* parent)
@@ -318,7 +324,7 @@ GuideCalibrationViewModel::GuideCalibrationViewModel(QObject* parent)
 
   write_feedback_timer_->setSingleShot(true);
   connect(write_feedback_timer_, &QTimer::timeout, this, [this] {
-    syncParamsDialogState(false);
+    syncParamsState(false);
     emit stateChanged();
   });
 
@@ -359,29 +365,29 @@ void GuideCalibrationViewModel::applyCompletionPropagation(
 
   switch (completed_idx) {
     case 0:
-      mark_stale(1, u"上游步骤 1（电流校零）已重跑，建议复测"_s);
-      mark_stale(2, u"上游步骤 1（电流校零）已重跑，建议复测"_s);
-      mark_stale(4, u"上游步骤 1（电流校零）已重跑，建议复测"_s);
+      mark_stale(1, u"第 1 步重跑过，建议复测。"_s);
+      mark_stale(2, u"第 1 步重跑过，建议复测。"_s);
+      mark_stale(4, u"第 1 步重跑过，建议复测。"_s);
       break;
     case 1:
-      mark_stale(2, u"上游步骤 2（R/L）已重跑，建议复测"_s);
-      mark_stale(4, u"上游步骤 2（R/L）已重跑，建议复测"_s);
+      mark_stale(2, u"第 2 步重跑过，建议复测。"_s);
+      mark_stale(4, u"第 2 步重跑过，建议复测。"_s);
       break;
     case 2:
-      mark_stale(4, u"死区补偿已更新，建议复核 Kt 拟合"_s);
+      mark_stale(4, u"死区补偿变了，建议复测 Kt。"_s);
       break;
     case 3:
-      mark_invalid(5, u"步骤 4 已重跑，原高阶精修结果已被覆盖"_s);
-      mark_invalid(6, u"步骤 4 已重跑，旧齿槽表已强制停用"_s);
+      mark_invalid(5, u"第 4 步重跑过，原来的精修结果已被覆盖。"_s);
+      mark_invalid(6, u"第 4 步重跑过，旧齿槽表已停用。"_s);
       encoder_refined_in_session_ = false;
-      mark_stale(4, u"换相偏置已更新，建议复测 Kt 与摩擦"_s);
+      mark_stale(4, u"换相偏置变了，建议复测 Kt 和摩擦。"_s);
       break;
     case 4:
       // 重跑 Kt / 摩擦 / J 不影响角度表或按电流（A）存储的齿槽表。
       break;
     case 5:
       encoder_refined_in_session_ = true;
-      mark_invalid(6, u"步骤 6 更新了机械坐标表，旧齿槽表已强制停用"_s);
+      mark_invalid(6, u"第 6 步更新了角度表，旧齿槽表已停用。"_s);
       break;
     case 6:
       break;
@@ -410,29 +416,94 @@ void GuideCalibrationViewModel::setTargetVelocityBandwidthHz(double bw_hz) {
   emit stateChanged();
 }
 
-void GuideCalibrationViewModel::setParamsDialogOpen(bool open) {
-  if (params_dialog_open_ == open) return;
-  params_dialog_open_ = open;
-  syncParamsDialogState(open);
-  emit stateChanged();
-}
-
 void GuideCalibrationViewModel::selectItem(int index) {
   if (index < 0 || index >= kStepCount) return;
-  if (index_ == index) return;
+  if (index_ == index && tail_step_ == NoTail) return;
   index_ = index;
+  tail_step_ = NoTail;
+  setup_confirmed_ = false;
   feedback_text_ =
       last_readbacks_.value(QString::fromLatin1(kCalibrationItems[index].task));
   refresh();
 }
 
-void GuideCalibrationViewModel::jumpToStep(int index) { selectItem(index); }
+void GuideCalibrationViewModel::selectTailStep(int step) {
+  if (step != SaveStep && step != VerifyStep) return;
+  if (tail_step_ == step) return;
+  tail_step_ = step;
+  setup_confirmed_ = false;
+  emit stateChanged();
+}
+
+void GuideCalibrationViewModel::setSetupConfirmed(bool confirmed) {
+  if (setup_confirmed_ == confirmed) return;
+  setup_confirmed_ = confirmed;
+  emit stateChanged();
+}
+
+QVariantList GuideCalibrationViewModel::tailItems() const {
+  const auto state = flashState();
+  const bool same = state == FlashState::Same;
+  const QString save = state == FlashState::Unread       ? u"等待读回"_s
+                       : state == FlashState::Unrecorded ? u"没有记录"_s
+                       : same ? u"没有改动"_s
+                              : u"%1 项待保存"_s.arg(pendingChanges().size());
+  const bool warn = state == FlashState::Changed;
+  return {QVariantMap{{u"step"_s, static_cast<int>(SaveStep)},
+                      {u"mark"_s, u"存"_s},
+                      {u"title"_s, u"保存到 Flash"_s},
+                      {u"summary"_s, save},
+                      {u"done"_s, same},
+                      {u"warn"_s, warn}},
+          QVariantMap{
+              {u"step"_s, static_cast<int>(VerifyStep)},
+              {u"mark"_s, u"核"_s},
+              {u"title"_s, u"重启读回核对"_s},
+              {u"summary"_s, verify_pending_ ? u"等重启核对"_s : u"不用核对"_s},
+              {u"done"_s, same && !verify_pending_},
+              {u"warn"_s, verify_pending_}}};
+}
+
+QVariantList GuideCalibrationViewModel::stepLimits() const {
+  QVariantList limits;
+  if (tail_step_ != NoTail) return limits;
+  const auto keys = LimitKeysForStep(index_);
+  for (const auto& spec : param_specs_) {
+    const auto entry = spec.toMap();
+    if (keys.contains(entry[u"key"_s].toString())) limits.append(entry);
+  }
+  return limits;
+}
+
+bool GuideCalibrationViewModel::stepLimitsDirty() const {
+  const auto dirty = dirtyParamValues();
+  const auto keys = LimitKeysForStep(index_);
+  return std::any_of(keys.cbegin(), keys.cend(),
+                     [&dirty](const auto& key) { return dirty.contains(key); });
+}
+
+void GuideCalibrationViewModel::selectLimit(const QString& key) {
+  if (tail_step_ == NoTail && LimitKeysForStep(index_).contains(key)) return;
+  for (int i = 0; i < kStepCount; ++i) {
+    if (LimitKeysForStep(i).contains(key)) {
+      selectItem(i);
+      return;
+    }
+  }
+}
+
+void GuideCalibrationViewModel::setVerifyPending(bool pending) {
+  if (verify_pending_ == pending) return;
+  verify_pending_ = pending;
+  emit stateChanged();
+}
 
 void GuideCalibrationViewModel::skipCurrentStep() {
   if (busy_ || index_ != 2) return;
   step_flow_states_[2] = u"skipped"_s;
-  step_flow_reasons_[2] = u"已跳过（沿用当前 deadtime_comp_v）"_s;
+  step_flow_reasons_[2] = u"已跳过，沿用 RAM 里现有的死区补偿。"_s;
   index_ = 3;
+  setup_confirmed_ = false;
   feedback_text_ = last_readbacks_.value(
       QString::fromLatin1(kCalibrationItems[index_].task));
   refresh();
@@ -445,105 +516,58 @@ void GuideCalibrationViewModel::requestClearFault() {
       device_[u"info"_s].toObject()[u"board_uid"_s].toString());
 }
 
-void GuideCalibrationViewModel::requestCancel() { emit cancelRequested(); }
+void GuideCalibrationViewModel::requestCancel() {
+  if (!executing_ || cancelling_) return;
+  cancelling_ = true;
+  emit stateChanged();
+  emit cancelRequested();
+}
 
 void GuideCalibrationViewModel::requestRunCalibration() {
-  const auto& item = kCalibrationItems[index_];
-  pending_expected_ = snapshot_;
+  if (tail_step_ != NoTail || !can_start_calibration_ || !setup_confirmed_ ||
+      stepLimitsDirty()) {
+    return;
+  }
+  QString task = QString::fromLatin1(kCalibrationItems[index_].task);
+  QString action = QString::fromLatin1(kCalibrationItems[index_].action);
   if (index_ == 3) {
-    pending_task_ =
+    task =
         encoder_table_checked_ ? u"cal.encoder-basic"_s : u"cal.commutation"_s;
-    pending_action_ = encoder_table_checked_ ? u"encoder"_s : u"commutation"_s;
-  } else if (index_ == 4) {
-    pending_task_ = apply_loop_init_checked_ ? u"cal.identify"_s
-                                             : u"cal.identify-no-loop"_s;
-    pending_action_ =
-        apply_loop_init_checked_ ? u"identify"_s : u"identify_no_loop"_s;
-  } else {
-    pending_task_ = QString::fromLatin1(item.task);
-    pending_action_ = QString::fromLatin1(item.action);
+    action = encoder_table_checked_ ? u"encoder"_s : u"commutation"_s;
+  } else if (index_ == 4 && !apply_loop_init_checked_) {
+    task = u"cal.identify-no-loop"_s;
+    action = u"identify_no_loop"_s;
   }
-  pending_confirm_kind_ = u"run"_s;
-  pending_confirm_title_ =
-      u"%1. %2"_s.arg(index_ + 1).arg(QString::fromUtf16(item.title));
-  pending_confirm_message_ = QString::fromUtf16(item.setup) + u"\n\n隔离："_s +
-                             QString::fromUtf16(item.isolation);
-  if (!effect_text_.isEmpty()) {
-    pending_confirm_message_ += u"\n\n"_s + effect_text_;
-  }
-  if (index_ == 4 && apply_loop_init_checked_) {
-    pending_confirm_message_ +=
-        u"\n\n目标速度环带宽：%1 Hz"_s.arg(target_velocity_bw_hz_, 0, 'f', 1);
-  }
+  // 每次执行都要重新确认现场，避免松轴、锁轴条件变了还沿用上次的勾选。
+  setup_confirmed_ = false;
   emit stateChanged();
-}
-
-void GuideCalibrationViewModel::requestRunEncoderRefine() {
-  selectItem(5);
-  requestRunCalibration();
-}
-
-void GuideCalibrationViewModel::requestSaveToFlash() {
-  pending_expected_ = snapshot_;
-  pending_task_ = u"config.save"_s;
-  pending_action_ = u"save"_s;
-  pending_confirm_kind_ = u"save"_s;
-  pending_confirm_title_ = u"保存到 Flash"_s;
-  pending_confirm_message_ =
-      u"将当前 RAM 的全部参数和两张补偿表保存到 Flash。"_s;
-  emit stateChanged();
+  emit actionRequested(task, action, snapshot_);
 }
 
 void GuideCalibrationViewModel::requestVerifyFlash() {
-  pending_expected_ = saved_;
-  pending_task_ = u"verify"_s;
-  pending_action_ = u"verify"_s;
-  pending_confirm_kind_ = u"verify"_s;
-  pending_confirm_title_ = u"重启读回核对"_s;
-  pending_confirm_message_ = pending_expected_[u"source"_s] == u"simulation"_s
-                                 ? u"模拟重启并核对保存的配置？"_s
-                                 : u"已人工重启并重新连接这块板卡？"_s;
+  if (!verify_visible_ || !can_verify_flash_ || !setup_confirmed_) return;
+  setup_confirmed_ = false;
+  emit stateChanged();
+  emit actionRequested(u"verify"_s, u"verify"_s, saved_);
+}
+
+void GuideCalibrationViewModel::requestSaveToFlash() {
+  if (!can_save_flash_) return;
+  save_review_open_ = true;
   emit stateChanged();
 }
 
-void GuideCalibrationViewModel::confirmPendingAction() {
-  if (pending_confirm_kind_.isEmpty()) return;
-  const QString task = pending_task_;
-  const QString action = pending_action_;
-  const QJsonObject expected = pending_expected_;
-  cancelPendingAction();
-  emit actionRequested(task, action, expected);
-}
-
-void GuideCalibrationViewModel::cancelPendingAction() {
-  if (pending_confirm_kind_.isEmpty()) return;
-  pending_confirm_kind_.clear();
-  pending_confirm_title_.clear();
-  pending_confirm_message_.clear();
-  pending_task_.clear();
-  pending_action_.clear();
-  pending_expected_ = {};
+void GuideCalibrationViewModel::confirmSaveToFlash() {
+  if (!save_review_open_ || !can_save_flash_) return;
+  save_review_open_ = false;
   emit stateChanged();
+  emit actionRequested(u"config.save"_s, u"save"_s, snapshot_);
 }
 
-void GuideCalibrationViewModel::openParametersDialog() {
-  const bool fresh = hasFreshSnapshot();
-  for (const auto& spec : kCalParamSpecs) {
-    const QString key = QString::fromLatin1(spec.key);
-    const auto v = parameters_.value(key);
-    const double base = fresh && v.isDouble() && std::isfinite(v.toDouble())
-                            ? v.toDouble()
-                            : spec.default_val;
-    param_baseline_.insert(key, base);
-    param_draft_.insert(key, base);
-  }
-  params_dialog_open_ = true;
-  syncParamsDialogState(true);
+void GuideCalibrationViewModel::cancelSaveToFlash() {
+  if (!save_review_open_) return;
+  save_review_open_ = false;
   emit stateChanged();
-}
-
-void GuideCalibrationViewModel::closeParametersDialog() {
-  setParamsDialogOpen(false);
 }
 
 double GuideCalibrationViewModel::paramDraftValue(const QString& key) const {
@@ -561,24 +585,36 @@ void GuideCalibrationViewModel::setParamDraftValue(const QString& key,
   }
   clearWriteFeedback();
   param_draft_.insert(key, value);
-  syncParamsDialogState(false);
+  syncParamsState(false);
   emit stateChanged();
 }
 
 void GuideCalibrationViewModel::resetParametersToDefault() {
   if (!canEditParams()) return;
   clearWriteFeedback();
+  const auto keys = LimitKeysForStep(index_);
   for (const auto& spec : kCalParamSpecs) {
-    param_draft_.insert(QString::fromLatin1(spec.key), spec.default_val);
+    const QString key = QString::fromLatin1(spec.key);
+    if (keys.contains(key)) param_draft_.insert(key, spec.default_val);
   }
-  syncParamsDialogState(true);
+  syncParamsState(true);
   emit stateChanged();
 }
 
 void GuideCalibrationViewModel::applyParametersToRam() {
   if (!canEditParams()) return;
   const QJsonObject diff = dirtyParamValues();
-  if (!diff.isEmpty()) emit writeParametersRequested(diff);
+  if (diff.isEmpty()) return;
+  // 写完后开始按钮会出现在同一位置，重新确认现场才能防止连点直接启动。
+  setSetupConfirmed(false);
+  emit writeParametersRequested(diff);
+}
+
+void GuideCalibrationViewModel::dropParamDrafts() {
+  clearWriteFeedback();
+  param_draft_ = param_baseline_;
+  syncParamsState(true);
+  emit stateChanged();
 }
 
 bool GuideCalibrationViewModel::selectTask(const QString& task) {
@@ -590,7 +626,9 @@ bool GuideCalibrationViewModel::selectTask(const QString& task) {
              (task == u"cal.encoder-basic"_s || task == u"cal.encoder"_s)) {
     encoder_table_checked_ = true;
   }
+  if (index_ != index) setup_confirmed_ = false;
   index_ = index;
+  tail_step_ = NoTail;
   feedback_text_ =
       last_readbacks_.value(QString::fromLatin1(kCalibrationItems[index].task));
   refresh();
@@ -600,6 +638,45 @@ bool GuideCalibrationViewModel::selectTask(const QString& task) {
 bool GuideCalibrationViewModel::hasFreshSnapshot() const {
   const QString uid = device_[u"info"_s].toObject()[u"board_uid"_s].toString();
   return available_ && !uid.isEmpty() && snapshot_[u"board_uid"_s] == uid;
+}
+
+GuideCalibrationViewModel::FlashState GuideCalibrationViewModel::flashState()
+    const {
+  if (!hasFreshSnapshot()) return FlashState::Unread;
+  if (saved_[u"board_uid"_s] != snapshot_[u"board_uid"_s]) {
+    return FlashState::Unrecorded;
+  }
+  return saved_[u"parameters"_s] == snapshot_[u"parameters"_s] &&
+                 saved_[u"tables"_s] == snapshot_[u"tables"_s]
+             ? FlashState::Same
+             : FlashState::Changed;
+}
+
+QStringList GuideCalibrationViewModel::pendingChanges() const {
+  if (flashState() != FlashState::Changed) return {};
+  const QJsonObject before = saved_[u"source"_s] == u"simulation"_s
+                                 ? saved_[u"parameters"_s].toObject()
+                                 : guide::configurationParameters(saved_);
+  const auto text = [](const QJsonValue& value) {
+    return value.isDouble() ? QString::number(value.toDouble(), 'g', 6)
+                            : value.toVariant().toString();
+  };
+  QStringList changes;
+  for (auto it = parameters_.constBegin(); it != parameters_.constEnd(); ++it) {
+    if (before[it.key()] == it.value()) continue;
+    changes << u"%1　%2 → %3"_s.arg(it.key(), text(before[it.key()]),
+                                    text(it.value()));
+  }
+  const QJsonObject old_tables = saved_[u"tables"_s].toObject();
+  const QJsonObject new_tables = snapshot_[u"tables"_s].toObject();
+  if (old_tables[u"encoder_correction"_s] !=
+      new_tables[u"encoder_correction"_s]) {
+    changes << u"编码器误差表　256 点已更新"_s;
+  }
+  if (old_tables[u"cogging"_s] != new_tables[u"cogging"_s]) {
+    changes << u"齿槽补偿表　256 点已更新"_s;
+  }
+  return changes;
 }
 
 void GuideCalibrationViewModel::setAppearance(const AppearanceTheme& theme) {
@@ -621,12 +698,12 @@ void GuideCalibrationViewModel::setSnapshot(const QJsonObject& snapshot,
   const bool same_device =
       snapshot.isEmpty() || (snapshot_uid_ == snapshot[u"board_uid"_s] &&
                              snapshot_source_ == snapshot[u"source"_s]);
-  const QJsonObject pending = same_device ? dirtyParamValues() : QJsonObject{};
   const QJsonObject previous = same_device ? parameters_ : QJsonObject{};
   if (!same_device) {
     last_readbacks_.clear();
     resetFlowTracking();
     clearWriteFeedback();
+    param_draft_ = param_baseline_;
     target_velocity_bw_user_edited_ = false;
     apply_loop_init_user_edited_ = false;
   }
@@ -674,21 +751,7 @@ void GuideCalibrationViewModel::setSnapshot(const QJsonObject& snapshot,
     }
   }
 
-  const bool dialog_open = params_dialog_open_;
-  if (dialog_open && hasFreshSnapshot()) {
-    syncBaselineFromSnapshot();
-    for (auto it = param_baseline_.constBegin();
-         it != param_baseline_.constEnd(); ++it) {
-      if (!pending.contains(it.key())) {
-        param_draft_.insert(it.key(), it.value());
-      }
-    }
-  }
   refresh();
-  if (dialog_open && hasFreshSnapshot()) {
-    syncParamsDialogState(true);
-    emit stateChanged();
-  }
 }
 
 void GuideCalibrationViewModel::setSavedSnapshot(const QJsonObject& snapshot) {
@@ -727,36 +790,34 @@ void GuideCalibrationViewModel::setState(const QJsonObject& device,
       snapshot_uid_ = {};
       snapshot_source_ = {};
     }
-    if (!pending_confirm_kind_.isEmpty()) {
-      pending_confirm_kind_.clear();
-      pending_confirm_title_.clear();
-      pending_confirm_message_.clear();
-      pending_task_.clear();
-      pending_action_.clear();
-      pending_expected_ = {};
-    }
+    save_review_open_ = false;
+    setup_confirmed_ = false;
   }
   device_ = device;
   available_ = available;
   busy_ = busy;
   unknown_ = unknown;
   quiet_operation_ = status_or_local_write;
+  if (source_changed) param_draft_ = param_baseline_;
   if (was_fresh == hasFreshSnapshot()) {
-    refreshState(source_changed);
+    refreshState();
   } else {
     refresh();
-  }
-  if (source_changed) {
-    param_draft_ = param_baseline_;
-    syncParamsDialogState(true);
-    emit stateChanged();
   }
 }
 
 void GuideCalibrationViewModel::setExecuting(bool executing) {
   if (executing == executing_) return;
   executing_ = executing;
+  cancelling_ = false;
+  progress_ = -1.0;
   refreshState();
+}
+
+void GuideCalibrationViewModel::setProgress(double ratio) {
+  if (progress_ == ratio) return;
+  progress_ = ratio;
+  emit stateChanged();
 }
 
 void GuideCalibrationViewModel::showMessage(const QString& message) {
@@ -769,7 +830,7 @@ void GuideCalibrationViewModel::setParameterWritePending() {
   clearWriteFeedback();
   write_pending_ = true;
   write_feedback_timer_->start(250);
-  syncParamsDialogState(false);
+  syncParamsState(false);
   emit stateChanged();
 }
 
@@ -778,7 +839,7 @@ void GuideCalibrationViewModel::notifyParameterWriteFailed(
   clearWriteFeedback();
   write_error_ = summary;
   write_uncertain_ = verification_uncertain;
-  syncParamsDialogState(false);
+  syncParamsState(false);
   feedback_text_ = summary;
   emit stateChanged();
 }
@@ -795,7 +856,7 @@ void GuideCalibrationViewModel::notifyParametersWritten(
   write_confirmed_ = confirm_write;
   write_confirmed_summary_ = confirm_write ? summary : QString{};
   refresh();
-  syncParamsDialogState(true);
+  syncParamsState(true);
   emit stateChanged();
 }
 
@@ -830,18 +891,19 @@ void GuideCalibrationViewModel::clearWriteFeedback() {
 }
 
 void GuideCalibrationViewModel::syncBaselineFromSnapshot() {
-  const bool fresh = hasFreshSnapshot();
-  if (!fresh && params_dialog_open_) return;
+  if (!hasFreshSnapshot()) return;
   for (const auto& spec : kCalParamSpecs) {
     const QString key = QString::fromLatin1(spec.key);
     const auto v = parameters_.value(key);
-    const double base = fresh && v.isDouble() && std::isfinite(v.toDouble())
+    const double base = v.isDouble() && std::isfinite(v.toDouble())
                             ? v.toDouble()
                             : spec.default_val;
+    // 用户改过的新值要保留到写入或放弃，读回只更新没动过的项。
+    const bool edited =
+        !bench::sameRamValue(param_draft_.value(key).toDouble(),
+                             param_baseline_.value(key).toDouble());
     param_baseline_.insert(key, base);
-    if (!params_dialog_open_) {
-      param_draft_.insert(key, base);
-    }
+    if (!edited) param_draft_.insert(key, base);
   }
 }
 
@@ -856,7 +918,7 @@ QJsonObject GuideCalibrationViewModel::dirtyParamValues() const {
   return diff;
 }
 
-void GuideCalibrationViewModel::syncParamsDialogState(bool emit_values) {
+void GuideCalibrationViewModel::syncParamsState(bool emit_values) {
   const bool fresh = hasFreshSnapshot();
   const bool editable = canEditParams();
   const bool dirty = fresh && !dirtyParamValues().isEmpty();
@@ -873,10 +935,6 @@ void GuideCalibrationViewModel::syncParamsDialogState(bool emit_values) {
                       : write_confirmed_ ? u"已写入 RAM"_s
                       : fresh            ? u"RAM 已读回"_s
                                          : u"未读回"_s;
-  params_note_text_ =
-      write_error_.isEmpty()
-          ? u"关桥空闲时可写入 RAM 标定限值与扫转速度；不自动写入 Flash。"_s
-          : write_error_;
   params_sync_attention_ = dirty || !write_error_.isEmpty();
   params_sync_tooltip_ =
       write_confirmed_ ? write_confirmed_summary_ : QString{};
@@ -893,18 +951,14 @@ void GuideCalibrationViewModel::refresh() {
 
   item_title_ = QString::fromUtf16(item.title);
   owner_label_ = QString::fromUtf16(item.owner_label);
-  owner_is_host_ = item.owner_is_host;
   description_text_ = QString::fromUtf16(item.description);
   setup_text_ = QString::fromUtf16(item.setup);
+  doing_text_ = QString::fromUtf16(item.doing);
   isolation_text_ = QString::fromUtf16(item.isolation);
   invalidation_text_ = QString::fromUtf16(item.invalidation);
-  effect_text_ =
-      index_ == 1 ? u"将依次执行相电阻（cal r）和相电感（cal l）。"_s
-      : index_ == 3
-          ? (enc_enabled
-                 ? u"更新方向与换相偏置，启用 1×–4× 编码器误差表，强制失效高阶精修与旧齿槽补偿。"_s
-                 : u"更新方向与换相偏置，停用编码器误差表、高阶精修与旧齿槽补偿。"_s)
-          : QString{};
+  effect_text_ = index_ == 3 && !enc_enabled
+                     ? u"不生成校正表时，现有的角度校正表和高阶精修也会停用。"_s
+                     : QString{};
 
   const bool refined = isEncoderRefined();
   items_model_.clear();
@@ -1071,7 +1125,7 @@ void GuideCalibrationViewModel::refresh() {
   refreshState();
 }
 
-void GuideCalibrationViewModel::refreshState(bool emit_param_values) {
+void GuideCalibrationViewModel::refreshState() {
   const QString uid = device_[u"info"_s].toObject()[u"board_uid"_s].toString();
   const bool fresh = hasFreshSnapshot();
   const QJsonObject p = fresh ? parameters_ : QJsonObject{};
@@ -1083,15 +1137,12 @@ void GuideCalibrationViewModel::refreshState(bool emit_param_values) {
 
   fault_strip_visible_ = latched;
   if (latched) {
-    fault_text_ =
-        u"设备故障已锁存　"_s + bench::faultDescriptions(status).join(u" · "_s);
     can_clear_fault_ =
         !uid.isEmpty() &&
         (status[u"state"_s] == u"fault"_s || status[u"state"_s] == u"idle"_s) &&
         device::hasConfirmedProtection(status) && !busy_ && !unknown_ &&
         off(u"pwm"_s) && off(u"armed"_s) && off(u"zero_active"_s);
   } else {
-    fault_text_.clear();
     can_clear_fault_ = false;
   }
 
@@ -1161,45 +1212,51 @@ void GuideCalibrationViewModel::refreshState(bool emit_param_values) {
   const bool done_now =
       flow_st == u"done"_s || RamDoneForItem(index_, p, refined);
 
-  ready_text_ = unknown_                                  ? u"输出未知"_s
+  ready_text_ = executing_                                ? u"执行中"_s
+                : unknown_                                ? u"输出未知"_s
                 : !available_                             ? u"未连接"_s
                 : latched                                 ? u"故障锁存"_s
                 : !device::hasConfirmedProtection(status) ? u"状态未知"_s
                 : busy_ && !quiet_operation_              ? u"设备忙"_s
                 : !fresh                                  ? u"等待读取 RAM"_s
-                : flow_st == u"invalidated"_s             ? u"已失效需重标"_s
+                : flow_st == u"invalidated"_s             ? u"已失效"_s
                 : flow_st == u"stale"_s                   ? u"建议复测"_s
                 : flow_st == u"skipped"_s                 ? u"已跳过"_s
                 : done_now                                ? u"已完成"_s
-                : device_ready ? u"已就绪"_s
-                               : u"未就绪 "_s + block_reason;
+                : device_ready                            ? u"可以开始"_s
+                                                          : u"还差条件"_s;
   ready_tone_ = flow_st == u"invalidated"_s  ? u"danger"_s
                 : flow_st == u"stale"_s      ? u"warn"_s
                 : (done_now || device_ready) ? u"ok"_s
                                              : u"neutral"_s;
 
-  // 状态横幅与快捷前置跳转
+  // 操作框上方的说明，以及补前置条件的唯一去处
   prereq_jump_index_ = -1;
   prereq_jump_label_.clear();
   if (flow_st == u"invalidated"_s) {
     status_banner_tone_ = u"danger"_s;
-    status_banner_text_ = u"已失效需重标："_s + step_flow_reasons_[index_];
+    status_banner_text_ = step_flow_reasons_[index_];
   } else if (flow_st == u"stale"_s) {
     status_banner_tone_ = u"warn"_s;
-    status_banner_text_ = u"建议复测："_s + step_flow_reasons_[index_];
+    status_banner_text_ = step_flow_reasons_[index_];
   } else if (fresh && idle && !device_ready && !block_reason.isEmpty()) {
-    status_banner_tone_ = u"danger"_s;
-    status_banner_text_ = u"前置未满足："_s + block_reason;
+    status_banner_tone_ = u"warn"_s;
     if (jump_idx >= 0 && jump_idx != index_) {
       prereq_jump_index_ = jump_idx;
-      prereq_jump_label_ =
-          u"前往：%1. %2 ›"_s.arg(jump_idx + 1)
+      prereq_jump_label_ = u"去第 %1 步"_s.arg(jump_idx + 1);
+      status_banner_text_ =
+          u"先做第 %1 步：%2。"_s.arg(jump_idx + 1)
               .arg(QString::fromUtf16(kCalibrationItems[jump_idx].title));
+    } else {
+      status_banner_text_ =
+          block_reason == u"firmware_no_encoder_refine"_s
+              ? u"当前固件不支持高阶精修，升级后才能做。"_s
+              : guide::spin_vm_detail::ReadinessMessage(block_reason);
     }
   } else if (index_ == 6 && device_ready && !refined) {
     status_banner_tone_ = u"info"_s;
     status_banner_text_ =
-        u"提示：建议先执行步骤 6（高阶滑行精修）再标定齿槽，避免重跑精修后齿槽表被停用。"_s;
+        u"建议先做第 6 步。之后再精修编码器，这张齿槽表会被停用。"_s;
   } else {
     status_banner_tone_.clear();
     status_banner_text_.clear();
@@ -1214,9 +1271,8 @@ void GuideCalibrationViewModel::refreshState(bool emit_param_values) {
   can_skip_step_ = enabled && index_ == 2 && idle;
   if (index_ + 1 < kStepCount && (done_now || flow_st == u"skipped"_s)) {
     next_step_index_ = index_ + 1;
-    next_step_label_ =
-        u"下一步：%1. %2 →"_s.arg(index_ + 2)
-            .arg(QString::fromUtf16(kCalibrationItems[index_ + 1].title));
+    next_step_label_ = u"下一步：%1"_s.arg(
+        QString::fromUtf16(kCalibrationItems[index_ + 1].title));
   } else {
     next_step_index_ = -1;
     next_step_label_.clear();
@@ -1232,22 +1288,20 @@ void GuideCalibrationViewModel::refreshState(bool emit_param_values) {
           : (refine_ready
                  ? u"高阶滑行精修就绪"_s
                  : u"未就绪 "_s + refine_reply[u"reason"_s].toString());
-  can_open_params_ = enabled && available_;
   can_read_ram_ = enabled && available_ && !uid.isEmpty() && !latched;
 
-  const bool equal = fresh && saved_[u"board_uid"_s] == uid &&
-                     saved_[u"parameters"_s] == snapshot_[u"parameters"_s] &&
-                     saved_[u"tables"_s] == snapshot_[u"tables"_s];
-  storage_text_ = !fresh  ? u"等待读取 RAM"_s
-                  : equal ? u"当前 RAM 与保存快照一致"_s
-                  : !last_readbacks_.isEmpty()
-                      ? u"标定结果已读回 RAM，可保存整份配置。"_s
-                      : u"保存整份 RAM 配置，包含两张补偿表。"_s;
+  const bool equal = flashState() == FlashState::Same;
+  storage_text_ =
+      !fresh  ? u"先读取 RAM，才能判断有没有改动。"_s
+      : equal ? u"RAM 与上次保存一致，没有要保存的改动。"_s
+      : flashState() == FlashState::Unrecorded
+          ? u"这台电脑没有这块板卡的保存记录。保存后才能逐项核对。"_s
+          : u"%1 项改动只在 RAM 里，断电就丢。"_s.arg(pendingChanges().size());
   can_save_flash_ = enabled && idle && !equal;
   verify_visible_ = !uid.isEmpty() && saved_[u"board_uid"_s] == uid;
   can_verify_flash_ = enabled && idle;
 
   syncBaselineFromSnapshot();
-  syncParamsDialogState(emit_param_values || !params_dialog_open_);
+  syncParamsState(true);
   emit stateChanged();
 }

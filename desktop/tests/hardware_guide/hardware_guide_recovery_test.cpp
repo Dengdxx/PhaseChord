@@ -1,5 +1,5 @@
 /** @file hardware_guide_recovery_test.cpp
- *  @brief 通过实际主窗口验证标定流程、标定参数弹窗、状态详情路由及代理急停。
+ *  @brief 通过实际主窗口验证标定流程、本步限值、状态详情路由及代理急停。
  */
 #include <QCoreApplication>
 #include <QDir>
@@ -65,21 +65,6 @@ QQuickItem* Item(QQuickWindow& win, const QString& name) {
   return item;
 }
 
-QObject* FindPopup(QQuickWindow& win, const QString& name) {
-  auto* popup = win.findChild<QObject*>(name);
-  RequireRecovery(popup != nullptr,
-                  qPrintable(u"missing QML popup: %1"_s.arg(name)));
-  return popup;
-}
-
-QQuickItem* PopupContent(QQuickWindow& win, const QString& name) {
-  auto* popup = FindPopup(win, name);
-  auto* content = popup->property("contentItem").value<QQuickItem*>();
-  RequireRecovery(content != nullptr,
-                  qPrintable(u"missing QML popup contentItem: %1"_s.arg(name)));
-  return content;
-}
-
 void ClickItem(QQuickWindow& win, QQuickItem* item) {
   RequireRecovery(item != nullptr && item->isVisible() && item->isEnabled(),
                   "clickable recovery QML item must be visible and enabled");
@@ -128,17 +113,9 @@ void AwaitWorkbenchIdle(WorkbenchApp& workbench) {
 void CheckDeviceRefresh(WorkbenchApp& workbench, QQuickWindow& window) {
   auto* guide = workbench.guide();
   auto* cal = guide->calibration();
-  auto* spin = guide->spin();
   auto* disclosure = Item(window, u"disclosure"_s);
-  auto* run = Item(window, u"calibrationStart"_s);
-  auto* clear = Item(window, u"calibrationClearFault"_s);
-  auto* estop = Item(window, u"spinEstopButton"_s);
-  auto* summary = Item(window, u"deviceStatusSummary"_s);
-  auto* feedback = Item(window, u"deviceFeedback"_s);
+  auto* estop = Item(window, u"emergencyStop"_s);
   auto* raw = Item(window, u"deviceRawReadback"_s);
-  RequireRecovery(
-      disclosure && run && clear && estop && raw && summary && feedback,
-      "device refresh probes exist");
   int rawUpdates = 0;
   int faultReplies = 0;
   QObject counter;
@@ -157,26 +134,24 @@ void CheckDeviceRefresh(WorkbenchApp& workbench, QQuickWindow& window) {
   timer.start();
   for (int i = 0; i < 4; ++i) {
     workbench.session().setSimulatedEmergencyStop(i % 2 == 0);
-    const auto previous_summary = workbench.deviceSummaryText();
+    const auto previous_protection = workbench.protectionText();
     workbench.session().refresh();
     RequireRecovery(workbench.session().busy() && !cal->canStartCalibration() &&
-                        spin->canEstop() && guide->navLocked(),
-                    "device refresh locks calibration and section navigation");
+                        estop->isEnabled(),
+                    "device refresh locks calibration but never estop");
     RequireRecovery(
         !workbench.feedbackVisible() &&
-            workbench.deviceSummaryText() == previous_summary,
-        "device read keeps routine progress out of the footer and identity");
+            workbench.protectionText() == previous_protection,
+        "device read keeps routine progress out of the notice strip");
     if (i % 2 == 1) {
-      RequireRecovery(
-          cal->faultStripVisible() && !cal->canClearFault() &&
-              workbench.deviceSummaryText().contains(u"故障"_s) &&
-              !workbench.deviceSummaryText().contains(u"故障未读"_s),
-          "same-device refresh retains and locks confirmed fault");
+      RequireRecovery(cal->faultStripVisible() && !cal->canClearFault() &&
+                          previous_protection == u"故障锁存"_s,
+                      "same-device refresh retains and locks confirmed fault");
     }
     AwaitWorkbenchIdle(workbench);
     SettleEvents(2);
-    RequireRecovery(!guide->navLocked() && !workbench.feedbackVisible(),
-                    "device refresh restores section navigation");
+    RequireRecovery(!workbench.feedbackVisible(),
+                    "device refresh leaves no notice behind");
     RequireRecovery(cal->faultStripVisible() == (i % 2 == 0),
                     "calibration sees the current fault on refresh completion");
   }
@@ -273,29 +248,34 @@ void CheckDeviceRefresh(WorkbenchApp& workbench, QQuickWindow& window) {
   for (const auto& incomplete :
        {partial, no_state, unknown_state, no_ok, invalid_ok, partial_bridge}) {
     emit session.reply("status", incomplete);
+    // 空闲状态却读不到 armed，等于关桥没有得到确认，“输出未知”优先于故障。
+    const bool latched = incomplete.contains("armed");
     RequireRecovery(
-        workbench.deviceSummaryText().contains(u"板级故障"_s) &&
-            workbench.deviceSummaryText().contains(u"桥状态未读"_s) &&
+        workbench.protectionText() == (latched ? u"故障锁存"_s : u"未知"_s) &&
+            workbench.outputText() == (latched ? u"未读回"_s : u"未知"_s) &&
+            workbench.noticeTone() == u"danger"_s &&
+            (!latched ||
+             workbench.noticeText().contains(u"还没有确认关桥"_s)) &&
             cal->faultStripVisible() && !cal->canStartCalibration(),
         "incomplete reply retains fault and blocks actions");
   }
   emit session.reply("status", healthy);
-  RequireRecovery(!cal->faultStripVisible() &&
-                      workbench.deviceSummaryText().contains(u"无固件故障"_s),
-                  "complete healthy status clears the confirmed fault");
+  RequireRecovery(
+      !cal->faultStripVisible() && workbench.protectionText() == u"正常"_s,
+      "complete healthy status clears the confirmed fault");
 
   emit session.reply("status", fault);
   auto replacement = session.simulatedReply("info");
   auto no_uid = replacement;
   no_uid.remove("board_uid");
   emit session.reply("info", no_uid);
-  RequireRecovery(workbench.deviceSummaryText().contains(u"板级故障"_s),
+  RequireRecovery(workbench.protectionText() == u"故障锁存"_s,
                   "partial identity cannot discard confirmed fault");
   replacement["board_uid"] = "aabbccdd0011223344556677";
   emit session.reply("info", replacement);
   RequireRecovery(!cal->faultStripVisible() && !cal->canStartCalibration() &&
-                      workbench.deviceSummaryText().contains("556677") &&
-                      !workbench.deviceSummaryText().contains(u"板级故障"_s),
+                      workbench.deviceUid().endsWith("556677") &&
+                      workbench.protectionText() == u"未读回"_s,
                   "new UID clears old fault, snapshot and readiness");
 }
 
@@ -460,7 +440,7 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
       test_fault.store(true);
       workbench.session().refresh();
       AwaitWorkbenchIdle(workbench);
-      RequireRecovery(workbench.deviceSummaryText().contains(u"板级故障"_s),
+      RequireRecovery(workbench.protectionText() == u"故障锁存"_s,
                       "serial status reports a new board fault");
       test_fault.store(false);
       partial_status.store(true);
@@ -468,13 +448,12 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
       const auto full_snapshot = workbench.ramDetailText();
       workbench.requestReadRam();
       RequireRecovery(
-          !workbench.session().connected() &&
-              workbench.deviceSummaryText().contains(u"已连接"_s) &&
-              workbench.deviceSummaryText().contains(u"板级故障"_s) &&
+          !workbench.session().connected() && workbench.linkAvailable() &&
+              workbench.protectionText() == u"故障锁存"_s &&
               workbench.ramDetailText().contains("00112233445566778899aabb"),
           "exclusive RAM read retains same-device state");
       AwaitWorkbenchIdle(workbench);
-      RequireRecovery(workbench.deviceSummaryText().contains(u"板级故障"_s) &&
+      RequireRecovery(workbench.protectionText() == u"故障锁存"_s &&
                           workbench.ramDetailText().contains(full_snapshot),
                       "failed RAM read retains the snapshot and incomplete "
                       "status retains the confirmed board fault");
@@ -482,11 +461,10 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
       replacement.store(true);
       workbench.session().refresh();
       AwaitWorkbenchIdle(workbench);
-      RequireRecovery(
-          workbench.deviceSummaryText().contains("556677") &&
-              !workbench.deviceSummaryText().contains(u"板级故障"_s) &&
-              workbench.ramDetailText().isEmpty(),
-          "UID change clears the previous device fault and RAM");
+      RequireRecovery(workbench.deviceUid().endsWith("556677") &&
+                          workbench.protectionText() != u"故障锁存"_s &&
+                          workbench.ramDetailText().isEmpty(),
+                      "UID change clears the previous device fault and RAM");
       replacement.store(false);
       partial_status.store(false);
       workbench.session().refresh();
@@ -499,7 +477,7 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
     emit workbench.guide()->calibration()->actionRequested("cal.r", "r",
                                                            expected);
     RequireRecovery(!workbench.session().connected() &&
-                        workbench.deviceSummaryText().contains("99aabb"),
+                        workbench.deviceUid().endsWith("99aabb"),
                     "calibration handoff keeps the confirmed board identity");
     QElapsedTimer timer;
     timer.start();
@@ -527,6 +505,28 @@ void CheckProxyWorkerEmergencyStop(const QString& root, bool stall = false) {
     RequireRecovery(
         sent && estop.load() && !stop.load(),
         "IPC emergency stop reported success without sending estop to worker");
+    // 急停写出后没有等到关桥确认：先断电，再由重新连接后的只读核对解除“输出
+    // 未知”。
+    const auto next_action = [&] {
+      const auto actions = workbench.noticeActions();
+      return actions.isEmpty() ? QString{}
+                               : actions.first().toMap()["id"].toString();
+    };
+    RequireRecovery(!workbench.linkAvailable() &&
+                        workbench.noticeTitle() == u"输出状态未知"_s &&
+                        workbench.outputText() == u"未知"_s &&
+                        next_action() == u"powered-off"_s,
+                    "unconfirmed stop asks to cut power before anything else");
+    workbench.runShellAction(u"powered-off"_s);
+    RequireRecovery(
+        workbench.outputText() == u"未知"_s && next_action() == u"reconnect"_s,
+        "cutting power alone does not confirm the bridge is off");
+    workbench.runShellAction(u"reconnect"_s);
+    RequireRecovery(
+        WaitUntil([&] { return workbench.noticeTone().isEmpty(); }) &&
+            workbench.linkAvailable() && workbench.outputText() == u"已关桥"_s,
+        "a read-only check after reconnecting clears the unknown output");
+    AwaitWorkbenchIdle(workbench);
   }
   running.store(false);
   board->wait();
@@ -656,13 +656,7 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
   auto* guide = workbench.guide();
   auto* cal = guide->calibration();
   auto* spin = guide->spin();
-  RequireRecovery(
-      FindVisualItem(window.contentItem(), u"guideTabCalibration"_s) &&
-          FindVisualItem(window.contentItem(), u"guideTabSpin"_s) &&
-          FindVisualItem(window.contentItem(), u"guideTabDiagnose"_s) &&
-          guide->activeSection() == 0,
-      "device workbench opens on Calibration with 3 tabs");
-  guide->showSection(0);
+  workbench.selectTab(WorkbenchApp::CalibrationTab);
   SettleEvents();
   auto* panel = Item(window, u"guideCalibrationPanel"_s);
   RequireRecovery(panel && panel->isVisible(),
@@ -672,83 +666,49 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
     return workbench.session().simulatedSnapshot()["parameters"].toObject();
   };
 
-  // 测试「标定参数…」弹窗写入 RAM 与恢复默认。
-  auto* paramsBtn = Item(window, u"calibrationParams"_s);
-  RequireRecovery(paramsBtn->isEnabled(),
-                  "calibration parameters trigger enabled");
-  ClickItem(window, paramsBtn);
-  auto* calPopup = FindPopup(window, u"calibrationParamsDialog"_s);
-  auto* calDlg = PopupContent(window, u"calibrationParamsDialog"_s);
-  RequireRecovery(
-      cal->paramsDialogOpen() && calPopup->property("visible").toBool(),
-      "calibration parameters modal opens");
-  auto* voltSpin =
-      FindVisualItem(calDlg, u"calibrationParam-calibration_voltage_v"_s);
-  auto* curSpin =
-      FindVisualItem(calDlg, u"calibrationParam-calibration_current_a"_s);
-  auto* resTargetSpin = FindVisualItem(
-      calDlg, u"calibrationParam-calibration_resistance_target_a"_s);
-  auto* spdSpin =
-      FindVisualItem(calDlg, u"calibrationParam-calibration_speed_turns_s"_s);
-  RequireRecovery(voltSpin && curSpin && resTargetSpin && spdSpin,
-                  "calibration dialog parameters must exist");
-  const qreal vY = voltSpin->mapToScene(QPointF{}).y();
-  const qreal cY = curSpin->mapToScene(QPointF{}).y();
-  const qreal rY = resTargetSpin->mapToScene(QPointF{}).y();
-  RequireRecovery(std::abs(vY - cY) <= 2.0 && std::abs(vY - rY) <= 2.0 &&
-                      voltSpin->mapToScene(QPointF{}).x() <
-                          curSpin->mapToScene(QPointF{}).x() &&
-                      curSpin->mapToScene(QPointF{}).x() <
-                          resTargetSpin->mapToScene(QPointF{}).x(),
-                  "calibration parameter dialog must use 3 columns in row 0");
-  auto* applyBtn = FindVisualItem(calDlg, u"calibrationParamsApply"_s);
-  auto* resetBtn = FindVisualItem(calDlg, u"calibrationParamsReset"_s);
-  auto* note = FindVisualItem(calDlg, u"muted"_s);
-  RequireRecovery(applyBtn && resetBtn && note,
-                  "calibration dialog action buttons must exist");
-  const auto normalNote = cal->paramsNoteText();
+  // 本步限值先改成新值，再写入 RAM；没写入之前不能开始测量。
+  cal->selectItem(3);
+  SettleEvents();
+  auto* voltSpin = Item(window, u"calibrationParam-calibration_voltage_v"_s);
+  auto* curSpin = Item(window, u"calibrationParam-calibration_current_a"_s);
+  RequireRecovery(voltSpin->isVisible() && curSpin->isVisible(),
+                  "step limits show beside the step they bound");
+  auto* applyBtn = Item(window, u"calibrationParamsApply"_s);
+  auto* startBtn = Item(window, u"calibrationStart"_s);
+  auto* error = Item(window, u"calibrationParamsError"_s);
   RequireRecovery(
       std::abs(cal->paramDraftValue(u"calibration_current_a"_s) -
                params()["calibration_current_a"].toDouble()) < 1e-4 &&
-          std::abs(cal->paramDraftValue(u"calibration_speed_turns_s"_s) -
-                   params()["calibration_speed_turns_s"].toDouble()) < 1e-4 &&
-          !applyBtn->isEnabled(),
-      "calibration dialog starts clean matching current RAM");
+          !applyBtn->isVisible(),
+      "step limits start clean matching current RAM");
   cal->setParamDraftValue(u"calibration_current_a"_s, 0.8);
   cal->setParamDraftValue(u"calibration_speed_turns_s"_s, 0.35);
   SettleEvents();
-  RequireRecovery(applyBtn->isEnabled(),
-                  "editing calibration params enables Write RAM button");
-  const QRectF actionGeometry(applyBtn->mapToScene(QPointF{}),
-                              applyBtn->size());
-  auto* runBtn = Item(window, u"calibrationStart"_s);
-  const QRectF runGeometry(runBtn->mapToScene(QPointF{}), runBtn->size());
-  const auto uncertain =
-      QStringLiteral("标定参数读回失败，设备可能已更新 RAM。\n").repeated(20);
+  RequireRecovery(
+      applyBtn->isVisible() && applyBtn->isEnabled() && !startBtn->isVisible(),
+      "unwritten limits replace start with write-to-RAM");
+  const auto uncertain = u"标定参数读回失败，设备可能已更新 RAM。"_s;
   cal->setParameterWritePending();
   cal->notifyParameterWriteFailed(uncertain, true);
   SettleEvents();
-  RequireRecovery(QRectF(applyBtn->mapToScene(QPointF{}), applyBtn->size()) ==
-                          actionGeometry &&
-                      QRectF(runBtn->mapToScene(QPointF{}), runBtn->size()) ==
-                          runGeometry &&
-                      cal->paramsNoteText() == uncertain &&
-                      note->property("text").toString() == uncertain,
-                  "long calibration feedback preserves the action row");
+  RequireRecovery(error->isVisible() &&
+                      error->property("text").toString() == uncertain &&
+                      applyBtn->isVisible(),
+                  "uncertain RAM write stays visible beside the limits");
   ClickItem(window, applyBtn);
   AwaitWorkbenchIdle(workbench);
   SettleEvents();
   RequireRecovery(
-      cal->paramsDialogOpen() && cal->paramsNoteText() == normalNote &&
-          cal->paramsSyncText() == QStringLiteral("已写入 RAM") &&
+      !error->isVisible() && cal->paramsSyncText() == u"已写入 RAM"_s &&
+          !applyBtn->isVisible() &&
           std::abs(params()["calibration_current_a"].toDouble() - 0.8) < 1e-4 &&
           std::abs(params()["calibration_speed_turns_s"].toDouble() - 0.35) <
               1e-4,
-      "confirmed calibration RAM stays visible in the dialog");
+      "confirmed limits reach RAM and hide the write button");
 
-  ClickItem(window, resetBtn);
-  RequireRecovery(applyBtn->isEnabled(),
-                  "resetting calibration params to defaults marks dirty");
+  ClickItem(window, Item(window, u"calibrationParamsReset"_s));
+  RequireRecovery(applyBtn->isVisible() && applyBtn->isEnabled(),
+                  "resetting limits to defaults marks them unwritten");
   ClickItem(window, applyBtn);
   AwaitWorkbenchIdle(workbench);
   RequireRecovery(
@@ -756,29 +716,23 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
           std::abs(params()["calibration_speed_turns_s"].toDouble() - 0.2) <
               1e-4,
       "reset defaults apply back to simulated RAM");
-  cal->closeParametersDialog();
-  SettleEvents();
 
-  auto confirm = [&](const QString& name, bool accept = true) {
-    auto* button = Item(window, name);
-    RequireRecovery(button && button->isEnabled(),
-                    "calibration control must be usable");
-    ClickItem(window, button);
-    RequireRecovery(!cal->pendingConfirmKind().isEmpty(),
-                    "confirmation must precede the operation");
-    ClickItem(window, Item(window, accept ? u"calibrationConfirmOk"_s
-                                          : u"calibrationConfirmCancel"_s));
+  // 勾选现场条件后才能开始；做过的步骤先点「重跑本步」。
+  const auto measure = [&] {
+    auto* redo = Item(window, u"calibrationRedo"_s);
+    if (redo->isVisible()) ClickItem(window, redo);
+    RequireRecovery(startBtn->isVisible() && !startBtn->isEnabled(),
+                    "start waits for the site condition to be confirmed");
+    ClickItem(window, Item(window, u"calibrationSetupConfirm"_s));
+    ClickItem(window, startBtn);
     AwaitWorkbenchIdle(workbench);
+    SettleEvents();
   };
-  const auto before = workbench.session().simulatedSnapshot();
-  confirm(u"calibrationStart"_s, false);
-  RequireRecovery(workbench.session().simulatedSnapshot() == before,
-                  "cancel must preserve simulated RAM");
   for (const char* action :
        {"zero", "rl", "deadtime", "sweep", "identify", "cogging"}) {
     ClickItem(window,
               Item(window, u"calibration-"_s + QString::fromLatin1(action)));
-    confirm(u"calibrationStart"_s, true);
+    measure();
     const auto p = params();
     if (QString::fromLatin1(action) == "zero")
       RequireRecovery(
@@ -829,22 +783,42 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
                         "save native Qt screenshot");
     }
   }
-  confirm(u"calibrationSave"_s, true);
+  cal->selectTailStep(GuideCalibrationViewModel::SaveStep);
+  SettleEvents();
+  const auto previously_saved = workbench.session().simulatedSavedSnapshot();
+  const auto save = [&](const QString& answer) {
+    ClickItem(window, Item(window, u"calibrationSave"_s));
+    RequireRecovery(workbench.saveStage() == u"confirm"_s,
+                    "save asks before writing Flash");
+    ClickItem(window, Item(window, answer));
+    AwaitWorkbenchIdle(workbench);
+  };
+  save(u"saveCancel"_s);
+  RequireRecovery(
+      workbench.session().simulatedSavedSnapshot() == previously_saved,
+      "canceled save leaves Flash untouched");
+  save(u"saveConfirm"_s);
   const auto saved = workbench.session().simulatedSnapshot();
+  RequireRecovery(workbench.session().simulatedSavedSnapshot() == saved,
+                  "confirmed save stores the whole RAM snapshot");
   ClickItem(window, Item(window, u"calibration-sweep"_s));
   auto* encoderCheck = Item(window, u"calibrationEncoderTable"_s);
   RequireRecovery(encoderCheck && cal->encoderTableChecked(),
                   "sweep defaults to generating the encoder correction table");
-  cal->setEncoderTableChecked(false);
-  SettleEvents();
-  confirm(u"calibrationStart"_s, true);
+  ClickItem(window, Item(window, u"calibrationRedo"_s));
+  ClickItem(window, encoderCheck);
+  RequireRecovery(!cal->encoderTableChecked(),
+                  "encoder correction table can be opted out of");
+  ClickItem(window, Item(window, u"calibrationSetupConfirm"_s));
+  ClickItem(window, startBtn);
+  AwaitWorkbenchIdle(workbench);
   RequireRecovery(params()["cogging_enabled"] == 0 &&
                       params()["encoder_correction_enabled"] == 0,
                   "new angle basis disables both old tables");
   ClickItem(window, Item(window, u"calibration-encoder_refine"_s));
   const QJsonValue savedDir = params().value(u"direction"_s);
   const QJsonValue savedOffset = params().value(u"electrical_offset_rad"_s);
-  confirm(u"calibrationStart"_s, true);
+  measure();
   RequireRecovery(
       params()["encoder_correction_enabled"] == 1 &&
           params()["cogging_enabled"] == 0 &&
@@ -935,10 +909,17 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
             reconnectVm.feedbackText().contains(u"256 点精修表 → 1–4× 表"_s),
         "rerunning step 4 invalidates restored refined state");
   }
-  confirm(u"calibrationVerify"_s, true);
+  cal->selectTailStep(GuideCalibrationViewModel::VerifyStep);
+  SettleEvents();
+  auto* verify = Item(window, u"calibrationVerify"_s);
+  RequireRecovery(!verify->isEnabled(),
+                  "verify waits for the restart to be confirmed");
+  ClickItem(window, Item(window, u"calibrationRestartConfirm"_s));
+  ClickItem(window, verify);
+  AwaitWorkbenchIdle(workbench);
   RequireRecovery(saved == workbench.session().simulatedSnapshot(),
                   "simulated reboot restores the entire saved snapshot");
-  ClickItem(window, Item(window, u"guideTabSpin"_s));
+  workbench.selectTab(WorkbenchApp::SpinTab);
   {
     SettleEvents();
     QList<QQuickItem*> cards;
@@ -956,50 +937,38 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
                         std::abs(iqMeter->width() - auxMeter->width()) < 1.5,
                     "spin margin meters share the row equally");
   }
-  {
-    auto* spinSave = Item(window, u"spinSaveFlash"_s);
-    RequireRecovery(spinSave && spinSave->isEnabled(),
-                    "clean spin page allows saving to Flash");
-    ClickItem(window, spinSave);
-    RequireRecovery(spin->saveFlashConfirmOpen(),
-                    "spin Flash save must require confirmation");
-    ClickItem(window, Item(window, u"spinFlashConfirmOk"_s));
-    AwaitWorkbenchIdle(workbench);
-    RequireRecovery(workbench.session().simulatedSavedSnapshot() ==
-                        workbench.session().simulatedSnapshot(),
-                    "spin save-to-Flash updates simulated saved snapshot");
-  }
-  ClickItem(window, Item(window, u"spinEstopButton"_s));
+  ClickItem(window, Item(window, u"emergencyStop"_s));
   AwaitWorkbenchIdle(workbench);
-  ClickItem(window, Item(window, u"guideTabCalibration"_s));
+  workbench.selectTab(WorkbenchApp::CalibrationTab);
   AwaitWorkbenchIdle(workbench);
-  auto* clear = Item(window, u"calibrationClearFault"_s);
-  RequireRecovery(
-      cal->faultStripVisible() && clear->isVisible() && clear->isEnabled(),
-      "same simulated fault is visible on calibration page");
+  RequireRecovery(cal->faultStripVisible() &&
+                      workbench.noticeTone() == u"danger"_s &&
+                      Item(window, u"notice_clear-fault"_s)->isEnabled(),
+                  "latched fault can be cleared from the notice strip");
   emit spin->setPositionReferenceRequested(qQNaN());
   SettleEvents();
   RequireRecovery(workbench.feedbackVisible() &&
                       workbench.feedbackText().contains(u"机械参考值无效"_s),
-                  "operation failure shows in deviceFeedback footer");
-  ClickItem(window, clear);
+                  "operation failure shows in the notice strip");
+  ClickItem(window, Item(window, u"notice_clear-fault"_s));
   AwaitWorkbenchIdle(workbench);
   RequireRecovery(
       !cal->faultStripVisible() && !workbench.feedbackVisible() &&
           workbench.feedbackText().isEmpty() && cal->canStartCalibration() &&
           saved == workbench.session().simulatedSnapshot(),
-      "calibration clear restores readiness, clears footer, without changing "
+      "clearing the fault restores readiness and the strip without changing "
       "RAM or rerunning the action");
   emit spin->setPositionReferenceRequested(qQNaN());
   SettleEvents();
   RequireRecovery(workbench.feedbackVisible() &&
                       workbench.feedbackText().contains(u"机械参考值无效"_s),
-                  "idle operation failure shows in deviceFeedback footer");
+                  "idle operation failure shows in the notice strip");
+  workbench.selectTab(WorkbenchApp::DeviceTab);
   ClickItem(window, Item(window, u"deviceRefresh"_s));
   AwaitWorkbenchIdle(workbench);
   RequireRecovery(
       !workbench.feedbackVisible() && workbench.feedbackText().isEmpty(),
-      "manual refresh clears stale deviceFeedback footer error");
+      "manual refresh clears the stale operation failure");
   workbench.selectSourceIndex(0);
   SettleEvents();
   RequireRecovery(!cal->canStartCalibration() && !cal->showCurve(),
@@ -1084,17 +1053,12 @@ int main(int argc, char** argv) {
     auto* guide = workbench.guide();
     auto* start = Item(*window, u"deviceReadRam"_s);
     RequireRecovery(
-        workbench.tabLabels().size() == 5 &&
-            workbench.tabLabels().at(0) == u"设备调试"_s &&
-            workbench.tabLabels().at(WorkbenchApp::ToneTab) == u"电机音频"_s &&
-            workbench.tabLabels().at(WorkbenchApp::MotorsTab) ==
-                u"电机档案"_s &&
-            FindVisualItem(window->contentItem(), u"guideTabCalibration"_s) &&
-            FindVisualItem(window->contentItem(), u"guideTabSpin"_s) &&
-            FindVisualItem(window->contentItem(), u"guideTabDiagnose"_s) &&
-            guide->activeSection() == 0 && start->isEnabled() &&
-            workbench.deviceSummaryText().contains("373433"),
-        "device page unifies 3 tabs and status readback");
+        workbench.tabLabels() == QStringList{u"设备"_s, u"标定"_s, u"试转"_s,
+                                             u"音频"_s, u"排查"_s, u"波形"_s,
+                                             u"档案"_s, u"外观"_s} &&
+            workbench.currentTab() == WorkbenchApp::DeviceTab &&
+            start->isEnabled() && workbench.deviceUid().endsWith("373433"),
+        "workbench opens on the device page with the board identified");
 
     ClickItem(*window, Item(*window, u"deviceStatusDetails"_s));
     RequireRecovery(
@@ -1134,13 +1098,15 @@ int main(int argc, char** argv) {
         "the full RAM inspection must synchronize the spin baseline and "
         "marker");
 
-    // 状态详情第 0 行是 current（已就绪）：跳转应直达「电机试转」页签。
+    // 状态详情第 0 行是 current（已就绪）：跳转应直达「试转」页。
     ClickItem(*window, Item(*window, u"guideReasonNavigation"_s));
     RequireRecovery(
-        !workbench.statusDialogOpen() && guide->activeSection() == 1,
+        !workbench.statusDialogOpen() &&
+            workbench.currentTab() == WorkbenchApp::SpinTab,
         "inspecting a ready current action routes directly to Spin");
 
     // 点击「查看工程板图」应打开只读 PCB 触点定位页，点返回回到状态详情。
+    workbench.selectTab(WorkbenchApp::DeviceTab);
     ClickItem(*window, Item(*window, u"deviceStatusDetails"_s));
     ClickItem(*window, Item(*window, u"deviceBoardMap"_s));
     RequireRecovery(!workbench.statusDialogOpen() &&
@@ -1152,6 +1118,7 @@ int main(int argc, char** argv) {
     RequireRecovery(workbench.statusDialogOpen(),
                     "back from status-opened PCB guide reopens status details");
     workbench.setStatusDialogOpen(false);
+    workbench.selectTab(WorkbenchApp::DeviceTab);
     SettleEvents();
 
     auto* can_controls = Item(*window, u"deviceCanControls"_s);

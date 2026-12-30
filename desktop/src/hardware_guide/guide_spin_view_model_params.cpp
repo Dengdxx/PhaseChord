@@ -34,12 +34,14 @@ bool GuideSpinViewModel::canEditRam() const {
          !TruthFlag(status_reply_, u"armed"_s);
 }
 
-void GuideSpinViewModel::setBenchDialogOpen(bool open) {
-  if (bench_dialog_open_ == open) return;
-  bench_dialog_open_ = open;
-  refreshParamBadges();
-  if (open) emit paramValuesChanged();
+void GuideSpinViewModel::setBenchTab(bool shown) {
+  if (bench_tab_ == shown) return;
+  bench_tab_ = shown;
   emit paramsUiChanged();
+}
+
+QString GuideSpinViewModel::paramsErrorText() const {
+  return writeFeedbackHere() && !write_confirmed_ ? write_message_ : QString{};
 }
 
 double GuideSpinViewModel::paramDraftValue(const QString& key) const {
@@ -59,6 +61,15 @@ void GuideSpinViewModel::setParamDraftValue(const QString& key, double val) {
   emit paramsUiChanged();
 }
 
+QString GuideSpinViewModel::paramRamText(const QString& key) const {
+  if (!readback_keys_.contains(key)) return u"—"_s;
+  return QString::number(applied_params_.value(key).toDouble(), 'g', 6);
+}
+
+bool GuideSpinViewModel::paramDirty(const QString& key) const {
+  return !dirtyValues({key}).isEmpty();
+}
+
 bool GuideSpinViewModel::paramCellDisabled(const QString& key) const {
   const bool lock_all = !canEditRam();
   return lock_all ||
@@ -66,67 +77,33 @@ bool GuideSpinViewModel::paramCellDisabled(const QString& key) const {
                                 key == u"trajectory_velocity_turns_s"_s));
 }
 
-bool GuideSpinViewModel::feedforwardEnabled(int idx) const {
-  if (idx < 0 || idx >= static_cast<int>(kFfKeys.size())) return false;
-  return draftValue(QString::fromLatin1(kFfKeys[idx]), 0.0) != 0.0;
-}
-
-void GuideSpinViewModel::setFeedforwardEnabled(int idx, bool enabled) {
-  if (idx < 0 || idx >= static_cast<int>(kFfKeys.size())) return;
-  clearWriteFeedback();
-  draft_params_.insert(QString::fromLatin1(kFfKeys[idx]), enabled ? 1 : 0);
-  refreshParamBadges();
-  emit paramsUiChanged();
-}
-
-void GuideSpinViewModel::resetActiveParams() {
+void GuideSpinViewModel::resetParams() {
   if (!canEditRam()) return;
   clearWriteFeedback();
-  for (const auto& k : activeParamKeys()) {
+  for (const auto& k : pageParamKeys()) {
     draft_params_.insert(k, applied_params_.value(k));
   }
   emit paramValuesChanged();
   refreshAll();
 }
 
-void GuideSpinViewModel::applyActiveParams() {
-  if (!canEditRam()) return;
-  const QJsonObject diff = dirtyValues(activeParamKeys());
-  if (!diff.isEmpty()) emit writeParametersRequested(diff);
-}
-
-void GuideSpinViewModel::applyBenchParams() {
-  if (!canEditRam()) return;
-  QStringList bench_keys;
-  for (const auto& s : kBenchSpecs) bench_keys << QString::fromLatin1(s.key);
-  const QJsonObject diff = dirtyValues(bench_keys);
-  if (!diff.isEmpty()) emit writeParametersRequested(diff);
-}
-
-void GuideSpinViewModel::openBenchDialog() { setBenchDialogOpen(true); }
-
-void GuideSpinViewModel::requestSaveToFlash() {
-  QStringList bench_keys;
-  for (const auto& s : kBenchSpecs) bench_keys << QString::fromLatin1(s.key);
-  if (!canEditRam() || !dirtyValues(activeParamKeys()).isEmpty() ||
-      !dirtyValues(bench_keys).isEmpty()) {
-    return;
+void GuideSpinViewModel::dropParamDrafts() {
+  clearWriteFeedback();
+  const QJsonObject dirty = allDirtyValues();
+  for (auto it = dirty.constBegin(); it != dirty.constEnd(); ++it) {
+    draft_params_.insert(it.key(), applied_params_.value(it.key()));
   }
-  save_flash_confirm_open_ = true;
-  emit paramsUiChanged();
+  emit paramValuesChanged();
+  refreshAll();
 }
 
-void GuideSpinViewModel::confirmSaveToFlash() {
-  if (!save_flash_confirm_open_) return;
-  save_flash_confirm_open_ = false;
-  emit paramsUiChanged();
-  emit saveToFlashRequested();
-}
-
-void GuideSpinViewModel::cancelSaveToFlash() {
-  if (!save_flash_confirm_open_) return;
-  save_flash_confirm_open_ = false;
-  emit paramsUiChanged();
+void GuideSpinViewModel::applyParams() {
+  if (!canEditRam()) return;
+  const QJsonObject diff = dirtyValues(pageParamKeys());
+  if (diff.isEmpty()) return;
+  // 写完后「开始试转」会出现在同一位置，重新确认现场才能防止连点直接启动。
+  setConfirmChecked(false);
+  emit writeParametersRequested(diff);
 }
 
 void GuideSpinViewModel::applyLoadedParameters(const QJsonObject& parameters) {
@@ -166,8 +143,7 @@ void GuideSpinViewModel::applyLoadedParameters(const QJsonObject& parameters) {
 
 void GuideSpinViewModel::setParameterWritePending() {
   clearWriteFeedback();
-  write_from_bench_ = bench_dialog_open_;
-  write_origin_keys_ = activeParamKeys();
+  write_origin_keys_ = pageParamKeys();
   write_pending_ = true;
   write_feedback_timer_->start(250);
   refreshOperationalUi();
@@ -183,7 +159,7 @@ void GuideSpinViewModel::notifyParameterWriteFailed(
   write_message_ = summary;
   write_uncertain_ = verification_uncertain;
   refreshOperationalUi();
-  if (inlineWriteFeedback(activeParamKeys())) progress_text_ = summary;
+  if (writeFeedbackHere()) progress_text_ = summary;
   emit stateChanged();
   emit targetUiChanged();
   emit paramsUiChanged();
@@ -502,8 +478,21 @@ QJsonObject GuideSpinViewModel::dirtyValues(const QStringList& keys) const {
   return diff;
 }
 
-bool GuideSpinViewModel::inlineWriteFeedback(const QStringList& keys) const {
-  return !write_from_bench_ && write_origin_keys_ == keys;
+QJsonObject GuideSpinViewModel::allDirtyValues() const {
+  return dirtyValues(draft_params_.keys());
+}
+
+QStringList GuideSpinViewModel::pageParamKeys() const {
+  QStringList keys = activeParamKeys();
+  for (const auto& s : kBenchSpecs) {
+    const QString key = QString::fromLatin1(s.key);
+    if (!keys.contains(key)) keys << key;
+  }
+  return keys;
+}
+
+bool GuideSpinViewModel::writeFeedbackHere() const {
+  return write_origin_keys_ == pageParamKeys();
 }
 
 QString GuideSpinViewModel::parameterReadbackLabel(const QStringList& keys,
@@ -536,66 +525,31 @@ void GuideSpinViewModel::refreshProtection() {
 }
 
 void GuideSpinViewModel::refreshParamBadges() {
-  const QStringList active_keys = activeParamKeys();
-  const bool has_dirty = !dirtyValues(active_keys).isEmpty();
-  const bool inline_write = inlineWriteFeedback(active_keys);
+  QStringList bench_keys;
+  for (const auto& s : kBenchSpecs) bench_keys << QString::fromLatin1(s.key);
+  const QStringList page_keys = pageParamKeys();
+  bench_dirty_count_ = static_cast<int>(dirtyValues(bench_keys).size());
+  dirty_count_ = static_cast<int>(dirtyValues(page_keys).size());
+  mode_dirty_count_ = mode_ == guide::SpinMode::OpenLoop
+                          ? 0
+                          : dirty_count_ - bench_dirty_count_;
+  const bool has_dirty = dirty_count_ > 0;
+  const bool inline_write = writeFeedbackHere();
   params_sync_text_ =
-      parameterReadbackLabel(active_keys, has_dirty, inline_write);
+      parameterReadbackLabel(page_keys, has_dirty, inline_write);
   params_sync_attention_ = has_dirty || (inline_write && !write_confirmed_ &&
                                          !write_message_.isEmpty());
   params_sync_tooltip_ = inline_write ? write_message_ : QString{};
-
-  QStringList bench_keys;
-  for (const auto& s : kBenchSpecs) bench_keys << QString::fromLatin1(s.key);
-  const bool bench_dirty = !dirtyValues(bench_keys).isEmpty();
-  dialog_sync_text_ =
-      parameterReadbackLabel(bench_keys, bench_dirty, write_from_bench_);
-  dialog_sync_attention_ =
-      bench_dirty ||
-      (write_from_bench_ && !write_confirmed_ && !write_message_.isEmpty());
-  dialog_sync_tooltip_ = write_from_bench_ ? write_message_ : QString{};
-  const QString bench_error =
-      write_from_bench_ && !write_confirmed_ ? write_message_ : QString{};
-  dialog_note_text_ =
-      bench_error.isEmpty()
-          ? u"停机状态下可写入 RAM 调参；停机斜坡与看门狗为固件保护项。"_s
-          : bench_error;
 
   if (!inline_write && !write_confirmed_ && !write_message_.isEmpty() &&
       progress_text_ == write_message_) {
     progress_text_.clear();
   }
 
-  const bool editable = canEditRam();
-  const bool any_dirty = has_dirty || bench_dirty;
-  can_apply_bench_ = editable && bench_dirty;
-  can_apply_params_ = editable && has_dirty;
-  can_save_flash_ = editable && !any_dirty;
-  save_flash_tooltip_ =
-      any_dirty ? u"存在待写入 RAM 的修改，请先写入 RAM 后再保存到 Flash。"_s
-                : u"将当前设备 RAM 的全部配置和补偿表保存到 Flash。"_s;
+  can_apply_params_ = canEditRam() && has_dirty;
 
-  const double vbus = appliedValue(u"bus_voltage_v"_s, 12.4);
   const double ilim = appliedValue(u"current_limit_a"_s, 2.0);
   const double itrip = appliedValue(u"trip_current_a"_s, 3.0);
-  const double kt = appliedValue(u"torque_constant_nm_per_a"_s, 0.12);
-  const QString suffix = bench_dirty ? u"（待写入）"_s : QString{};
-  if (mode_ == guide::SpinMode::Current) {
-    bench_summary_text_ =
-        u"台架 %1 V · 跳闸 %2 A · %3 pp%4"_s.arg(vbus, 0, 'f', 1)
-            .arg(itrip, 0, 'f', 1)
-            .arg(activePolePairs())
-            .arg(suffix);
-  } else {
-    bench_summary_text_ =
-        u"台架 %1 V · 限流 %2 A · 跳闸 %3 A · %4 pp · Kt %5 N·m/A%6"_s
-            .arg(vbus, 0, 'f', 1)
-            .arg(ilim, 0, 'f', 1)
-            .arg(itrip, 0, 'f', 1)
-            .arg(activePolePairs())
-            .arg(QString::number(kt, 'g', 4))
-            .arg(suffix);
-  }
   limit_meta_text_ = u"%1 A 限流 / %2 A 跳闸"_s.arg(
       QString::number(ilim, 'g', 4), QString::number(itrip, 'g', 4));
   readonly_ramp_text_ =
@@ -616,7 +570,7 @@ void GuideSpinViewModel::refreshBanner(
     msg = u"历史输出状态未知：请独立断电并在状态核对后人工恢复。"_s;
   } else if (!conn_available_) {
     tone = u"warning"_s;
-    msg = u"尚未连接设备：请在上方连接串口或 CAN，或切换到「模拟」"_s;
+    msg = u"还没有连接板卡，先到设备页连接。"_s;
   } else if (phase_ == guide::SpinPhase::Uncertain) {
     tone = u"warning"_s;
     msg = phase_detail_.isEmpty()
@@ -700,7 +654,7 @@ void GuideSpinViewModel::refreshBanner(
                     .arg(missing.join(u"、"_s));
           if (missing_kt) {
             blocker_action_id_ = u"open-bench"_s;
-            act_label = u"台架参数…"_s;
+            act_label = u"去改台架参数"_s;
           }
         } else {
           const auto imp_val =
@@ -746,7 +700,7 @@ void GuideSpinViewModel::refreshBanner(
                 .arg(missing.join(u"、"_s));
         if (missing_kt) {
           blocker_action_id_ = u"open-bench"_s;
-          act_label = u"台架参数…"_s;
+          act_label = u"去改台架参数"_s;
         }
       } else if (isCurveModeActive()) {
         const QString cb = curveBlockerReason();
@@ -835,6 +789,4 @@ void GuideSpinViewModel::refreshStartButtonState(
                        openLoopUnsupported() || impedanceUnsupported() ||
                        curveUnsupported() || outerViewMismatch();
   can_start_ = !blocked && confirm_checked_;
-  can_estop_ = conn_available_ || phase_ == guide::SpinPhase::Running ||
-               phase_ == guide::SpinPhase::Stopping;
 }

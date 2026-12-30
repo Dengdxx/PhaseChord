@@ -1,6 +1,6 @@
 /** @file guide_calibration_view_model.hpp
  *  @brief 电机校准向导页面的 QML 视图模型，管理 3 工装阶段 × 7
- *  步防耦合标定与参数辨识流程、256 点表曲线及 6 项标定 RAM 参数弹窗。
+ *  步防耦合标定与参数辨识流程、256 点表曲线及随步骤显示的标定限值。
  */
 
 #pragma once
@@ -19,8 +19,7 @@
 
 class AppearanceTheme;
 
-/** @brief 驱动 GuideCalibrationView.qml 与 CalibrationParamsDialog.qml
- *  的 7 步防耦合标定状态机。 */
+/** @brief 驱动 GuideCalibrationView.qml 的 7 步防耦合标定状态机。 */
 class GuideCalibrationViewModel final : public QObject {
   Q_OBJECT
   QML_ELEMENT
@@ -28,9 +27,7 @@ class GuideCalibrationViewModel final : public QObject {
 
   // 头部与故障横幅
   Q_PROPERTY(bool faultStripVisible READ faultStripVisible NOTIFY stateChanged)
-  Q_PROPERTY(QString faultText READ faultText NOTIFY stateChanged)
   Q_PROPERTY(bool canClearFault READ canClearFault NOTIFY stateChanged)
-  Q_PROPERTY(bool canOpenParams READ canOpenParams NOTIFY stateChanged)
   Q_PROPERTY(bool canReadRam READ canReadRam NOTIFY stateChanged)
 
   // 左侧 3 阶段 7 步标定目录
@@ -42,7 +39,6 @@ class GuideCalibrationViewModel final : public QObject {
   Q_PROPERTY(int stepNumber READ stepNumber NOTIFY stateChanged)
   Q_PROPERTY(QString itemTitle READ itemTitle NOTIFY stateChanged)
   Q_PROPERTY(QString ownerLabel READ ownerLabel NOTIFY stateChanged)
-  Q_PROPERTY(bool ownerIsHost READ ownerIsHost NOTIFY stateChanged)
   Q_PROPERTY(QString readyText READ readyText NOTIFY stateChanged)
   Q_PROPERTY(QString readyTone READ readyTone NOTIFY stateChanged)
   Q_PROPERTY(QString statusBannerText READ statusBannerText NOTIFY stateChanged)
@@ -68,6 +64,7 @@ class GuideCalibrationViewModel final : public QObject {
 
   // 执行条件与底部 Flash 保存
   Q_PROPERTY(QString setupText READ setupText NOTIFY stateChanged)
+  Q_PROPERTY(QString doingText READ doingText NOTIFY stateChanged)
   Q_PROPERTY(
       bool encoderTableVisible READ encoderTableVisible NOTIFY stateChanged)
   Q_PROPERTY(bool encoderTableChecked READ encoderTableChecked WRITE
@@ -97,42 +94,48 @@ class GuideCalibrationViewModel final : public QObject {
   Q_PROPERTY(QString encoderRefineReadyText READ encoderRefineReadyText NOTIFY
                  stateChanged)
   Q_PROPERTY(bool cancelVisible READ cancelVisible NOTIFY stateChanged)
+  Q_PROPERTY(bool cancelling READ cancelling NOTIFY stateChanged)
+  Q_PROPERTY(double progress READ progress NOTIFY stateChanged)
   Q_PROPERTY(QString feedbackText READ feedbackText NOTIFY stateChanged)
   Q_PROPERTY(QString storageText READ storageText NOTIFY stateChanged)
   Q_PROPERTY(bool canSaveFlash READ canSaveFlash NOTIFY stateChanged)
   Q_PROPERTY(bool verifyVisible READ verifyVisible NOTIFY stateChanged)
   Q_PROPERTY(bool canVerifyFlash READ canVerifyFlash NOTIFY stateChanged)
 
-  // 非阻塞操作确认弹窗状态
-  Q_PROPERTY(
-      QString pendingConfirmKind READ pendingConfirmKind NOTIFY stateChanged)
-  Q_PROPERTY(
-      QString pendingConfirmTitle READ pendingConfirmTitle NOTIFY stateChanged)
-  Q_PROPERTY(QString pendingConfirmMessage READ pendingConfirmMessage NOTIFY
-                 stateChanged)
+  // 收尾两步（保存、核对）与现场确认
+  Q_PROPERTY(int tailStep READ tailStep NOTIFY stateChanged)
+  Q_PROPERTY(bool setupConfirmed READ setupConfirmed WRITE setSetupConfirmed
+                 NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList tailItems READ tailItems NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList stepLimits READ stepLimits NOTIFY stateChanged)
+  Q_PROPERTY(bool stepLimitsDirty READ stepLimitsDirty NOTIFY stateChanged)
+  Q_PROPERTY(bool saveReviewOpen READ saveReviewOpen NOTIFY stateChanged)
 
-  // 6 项标定 RAM 参数弹窗
-  Q_PROPERTY(bool paramsDialogOpen READ paramsDialogOpen WRITE
-                 setParamsDialogOpen NOTIFY stateChanged)
-  Q_PROPERTY(QVariantList paramSpecs READ paramSpecs CONSTANT)
+  // 标定限值的写入状态
   Q_PROPERTY(QString paramsSyncText READ paramsSyncText NOTIFY stateChanged)
   Q_PROPERTY(
       bool paramsSyncAttention READ paramsSyncAttention NOTIFY stateChanged)
   Q_PROPERTY(
       QString paramsSyncTooltip READ paramsSyncTooltip NOTIFY stateChanged)
-  Q_PROPERTY(QString paramsNoteText READ paramsNoteText NOTIFY stateChanged)
+  Q_PROPERTY(QString paramsErrorText READ paramsErrorText NOTIFY stateChanged)
   Q_PROPERTY(bool paramsEditable READ paramsEditable NOTIFY stateChanged)
   Q_PROPERTY(
       bool paramsApplyEnabled READ paramsApplyEnabled NOTIFY stateChanged)
 
  public:
+  /** 七个标定步骤之后的收尾步骤；NoTail 表示当前停在标定步骤上。 */
+  enum TailStep { NoTail = 0, SaveStep = 1, VerifyStep = 2 };
+  Q_ENUM(TailStep)
+
+  /** RAM 相对上次保存快照的状态。快照只记录本机经工作台保存的配置，
+   * 没有快照不代表 Flash 为空。 */
+  enum class FlashState { Unread, Unrecorded, Changed, Same };
+
   explicit GuideCalibrationViewModel(QObject* parent = nullptr);
 
   // QML 只读/可写属性访问器
   bool faultStripVisible() const { return fault_strip_visible_; }
-  QString faultText() const { return fault_text_; }
   bool canClearFault() const { return can_clear_fault_; }
-  bool canOpenParams() const { return can_open_params_; }
   bool canReadRam() const { return can_read_ram_; }
 
   QVariantList itemsModel() const { return items_model_; }
@@ -142,7 +145,6 @@ class GuideCalibrationViewModel final : public QObject {
   int stepNumber() const { return index_ + 1; }
   QString itemTitle() const { return item_title_; }
   QString ownerLabel() const { return owner_label_; }
-  bool ownerIsHost() const { return owner_is_host_; }
   QString readyText() const { return ready_text_; }
   QString readyTone() const { return ready_tone_; }
   QString statusBannerText() const { return status_banner_text_; }
@@ -165,6 +167,8 @@ class GuideCalibrationViewModel final : public QObject {
   QString curveScaleMinText() const { return curve_scale_min_text_; }
 
   QString setupText() const { return setup_text_; }
+  /** 执行期间的现场说明，写明轴会不会动。 */
+  QString doingText() const { return doing_text_; }
   bool encoderTableVisible() const { return index_ == 3; }
   bool encoderTableChecked() const { return encoder_table_checked_; }
   void setEncoderTableChecked(bool checked);
@@ -188,50 +192,66 @@ class GuideCalibrationViewModel final : public QObject {
   bool canStartEncoderRefine() const { return can_start_encoder_refine_; }
   QString encoderRefineReadyText() const { return encoder_refine_ready_text_; }
   bool cancelVisible() const { return executing_; }
+  bool cancelling() const { return cancelling_; }
+  /** 执行进度 0–1；固件或上位机没有报告进度时为负值。 */
+  double progress() const { return progress_; }
   QString feedbackText() const { return feedback_text_; }
   QString storageText() const { return storage_text_; }
   bool canSaveFlash() const { return can_save_flash_; }
   bool verifyVisible() const { return verify_visible_; }
   bool canVerifyFlash() const { return can_verify_flash_; }
 
-  QString pendingConfirmKind() const { return pending_confirm_kind_; }
-  QString pendingConfirmTitle() const { return pending_confirm_title_; }
-  QString pendingConfirmMessage() const { return pending_confirm_message_; }
+  int tailStep() const { return tail_step_; }
+  bool setupConfirmed() const { return setup_confirmed_; }
+  void setSetupConfirmed(bool confirmed);
+  /** 收尾两步在目录里的标题、摘要和完成情况。 */
+  QVariantList tailItems() const;
+  /** 当前步骤会用到、可就地修改的限值及其范围。 */
+  QVariantList stepLimits() const;
+  /** 当前步骤有限值改了还没写入 RAM，写入前不能执行。 */
+  bool stepLimitsDirty() const;
+  bool saveReviewOpen() const { return save_review_open_; }
 
-  bool paramsDialogOpen() const { return params_dialog_open_; }
-  void setParamsDialogOpen(bool open);
-  QVariantList paramSpecs() const { return param_specs_; }
   QString paramsSyncText() const { return params_sync_text_; }
   bool paramsSyncAttention() const { return params_sync_attention_; }
   QString paramsSyncTooltip() const { return params_sync_tooltip_; }
-  QString paramsNoteText() const { return params_note_text_; }
+  QString paramsErrorText() const { return write_error_; }
   bool paramsEditable() const { return params_editable_; }
   bool paramsApplyEnabled() const { return params_apply_enabled_; }
 
   // QML 交互方法
   Q_INVOKABLE void selectItem(int index);
-  Q_INVOKABLE void jumpToStep(int index);
+  Q_INVOKABLE void selectTailStep(int step);
   Q_INVOKABLE void skipCurrentStep();
   Q_INVOKABLE void requestReadRam();
   Q_INVOKABLE void requestClearFault();
   Q_INVOKABLE void requestCancel();
+  /** 执行当前步骤。须先勾选现场确认，且没有未写入的限值。 */
   Q_INVOKABLE void requestRunCalibration();
-  Q_INVOKABLE void requestRunEncoderRefine();
-  Q_INVOKABLE void requestSaveToFlash();
   Q_INVOKABLE void requestVerifyFlash();
-  Q_INVOKABLE void confirmPendingAction();
-  Q_INVOKABLE void cancelPendingAction();
+  Q_INVOKABLE void requestSaveToFlash();
+  Q_INVOKABLE void confirmSaveToFlash();
+  Q_INVOKABLE void cancelSaveToFlash();
 
-  Q_INVOKABLE void openParametersDialog();
-  Q_INVOKABLE void closeParametersDialog();
   Q_INVOKABLE double paramDraftValue(const QString& key) const;
   Q_INVOKABLE void setParamDraftValue(const QString& key, double value);
+  /** 把当前步骤的限值改回固件默认值，仍须写入 RAM 才生效。 */
   Q_INVOKABLE void resetParametersToDefault();
   Q_INVOKABLE void applyParametersToRam();
+  Q_INVOKABLE void dropParamDrafts();
 
   // C++ 业务协作接口
   bool selectTask(const QString& task);
+  /** 转到会用到限值 key 的步骤；当前步骤已经用到时不动。 */
+  void selectLimit(const QString& key);
+  /** 保存之后还没有断电重启核对过。 */
+  void setVerifyPending(bool pending);
   bool hasFreshSnapshot() const;
+  FlashState flashState() const;
+  /** RAM 与上次保存快照的差异，每项一行“键 旧值 → 新值”。 */
+  QStringList pendingChanges() const;
+  /** 界面上已修改、尚未写入 RAM 的标定限值。 */
+  QJsonObject dirtyParamValues() const;
   void setAppearance(const AppearanceTheme& theme);
   void setIdentificationMetrics(const QString& task,
                                 const QJsonObject& metrics);
@@ -241,6 +261,7 @@ class GuideCalibrationViewModel final : public QObject {
   void setState(const QJsonObject& device, bool available, bool busy,
                 bool unknown, bool status_or_local_write = false);
   void setExecuting(bool executing);
+  void setProgress(double ratio);
   void showMessage(const QString& message);
   void setParameterWritePending();
   void notifyParameterWriteFailed(const QString& summary,
@@ -271,10 +292,9 @@ class GuideCalibrationViewModel final : public QObject {
   void resetFlowTracking();
   void applyCompletionPropagation(int completed_idx, bool prev_encoder_refined);
   void syncBaselineFromSnapshot();
-  QJsonObject dirtyParamValues() const;
-  void syncParamsDialogState(bool emit_values);
+  void syncParamsState(bool emit_values);
   void refresh();
-  void refreshState(bool emit_param_values = false);
+  void refreshState();
 
   int index_ = 0;
   bool encoder_table_checked_ = true;
@@ -302,13 +322,14 @@ class GuideCalibrationViewModel final : public QObject {
   bool busy_ = false;
   bool unknown_ = false;
   bool executing_ = false;
+  bool cancelling_ = false;
+  double progress_ = -1.0;
   bool quiet_operation_ = false;
 
-  // 参数弹窗状态
+  // 标定限值的草稿与写入状态
   QVariantList param_specs_;
   QJsonObject param_baseline_;
   QJsonObject param_draft_;
-  bool params_dialog_open_ = false;
   bool write_pending_ = false;
   bool write_confirmed_ = false;
   bool write_uncertain_ = false;
@@ -316,24 +337,18 @@ class GuideCalibrationViewModel final : public QObject {
   QString write_confirmed_summary_;
   QTimer* write_feedback_timer_ = nullptr;
 
-  // 非阻塞确认状态
-  QString pending_confirm_kind_;
-  QString pending_confirm_title_;
-  QString pending_confirm_message_;
-  QString pending_task_;
-  QString pending_action_;
-  QJsonObject pending_expected_;
+  int tail_step_ = NoTail;
+  bool setup_confirmed_ = false;
+  bool save_review_open_ = false;
+  bool verify_pending_ = false;
 
   // 派生的视图属性缓存
   bool fault_strip_visible_ = false;
-  QString fault_text_;
   bool can_clear_fault_ = false;
-  bool can_open_params_ = false;
   bool can_read_ram_ = false;
   QVariantList items_model_;
   QString item_title_;
   QString owner_label_;
-  bool owner_is_host_ = false;
   QString ready_text_;
   QString ready_tone_;
   QString status_banner_text_;
@@ -355,6 +370,7 @@ class GuideCalibrationViewModel final : public QObject {
   QString curve_scale_max_text_;
   QString curve_scale_min_text_;
   QString setup_text_;
+  QString doing_text_;
   QString effect_text_;
   bool can_start_calibration_ = false;
   QString start_button_text_;
@@ -371,7 +387,6 @@ class GuideCalibrationViewModel final : public QObject {
   QString params_sync_text_;
   bool params_sync_attention_ = false;
   QString params_sync_tooltip_;
-  QString params_note_text_;
   bool params_editable_ = false;
   bool params_apply_enabled_ = false;
 };

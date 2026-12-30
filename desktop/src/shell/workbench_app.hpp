@@ -13,6 +13,7 @@
 #include <QList>
 #include <QObject>
 #include <QPair>
+#include <QSet>
 #include <QSettings>
 #include <QString>
 #include <QStringList>
@@ -38,7 +39,7 @@
 class QThread;
 class ToneController;
 
-/** @brief 驱动 Main.qml、DeviceStrip.qml 与 DeviceStatusDialog.qml
+/** @brief 驱动 Main.qml、DevicePage.qml 与 DeviceStatusDialog.qml
  * 的工作台核心状态控制器。 */
 class WorkbenchApp final : public QObject {
   Q_OBJECT
@@ -58,23 +59,51 @@ class WorkbenchApp final : public QObject {
   // 顶栏页签与全局状态
   Q_PROPERTY(int currentTab READ currentTab NOTIFY stateChanged)
   Q_PROPERTY(QStringList tabLabels READ tabLabels CONSTANT)
-  Q_PROPERTY(bool navEnabled READ navEnabled NOTIFY stateChanged)
-  Q_PROPERTY(
-      bool deviceStripVisible READ deviceStripVisible NOTIFY stateChanged)
-  Q_PROPERTY(QString bannerConnectionText READ bannerConnectionText NOTIFY
-                 stateChanged)
-  Q_PROPERTY(QColor bannerConnectionDotColor READ bannerConnectionDotColor
-                 NOTIFY stateChanged)
+  Q_PROPERTY(bool navLocked READ navLocked NOTIFY stateChanged)
   Q_PROPERTY(QString feedbackText READ feedbackText NOTIFY stateChanged)
   Q_PROPERTY(bool feedbackVisible READ feedbackVisible NOTIFY stateChanged)
 
-  // 设备连接条状态
-  Q_PROPERTY(
-      QColor deviceLinkDotColor READ deviceLinkDotColor NOTIFY stateChanged)
-  Q_PROPERTY(
-      QString deviceSummaryText READ deviceSummaryText NOTIFY stateChanged)
-  Q_PROPERTY(QString deviceSummaryTooltip READ deviceSummaryTooltip NOTIFY
-                 stateChanged)
+  // 顶栏读数。各 *Tone 取 ok、hot、warn、danger 或空串，由 QML 映射到主题色。
+  Q_PROPERTY(bool linkConnected READ linkAvailable NOTIFY stateChanged)
+  Q_PROPERTY(QString linkText READ linkText NOTIFY stateChanged)
+  Q_PROPERTY(QString linkTone READ linkTone NOTIFY stateChanged)
+  Q_PROPERTY(QString linkFirmware READ linkFirmware NOTIFY stateChanged)
+  Q_PROPERTY(bool readingsVisible READ readingsVisible NOTIFY stateChanged)
+  Q_PROPERTY(QString outputText READ outputText NOTIFY stateChanged)
+  Q_PROPERTY(QString outputTone READ outputTone NOTIFY stateChanged)
+  Q_PROPERTY(QString busVoltageText READ busVoltageText NOTIFY stateChanged)
+  Q_PROPERTY(QString protectionText READ protectionText NOTIFY stateChanged)
+  Q_PROPERTY(QString protectionTone READ protectionTone NOTIFY stateChanged)
+  Q_PROPERTY(QString flashText READ flashText NOTIFY stateChanged)
+  Q_PROPERTY(QString flashTone READ flashTone NOTIFY stateChanged)
+  Q_PROPERTY(QVariantMap flashAction READ flashAction NOTIFY stateChanged)
+  Q_PROPERTY(bool canEmergencyStop READ canEmergencyStop NOTIFY stateChanged)
+  Q_PROPERTY(bool toneOutputActive READ toneOutputActive NOTIFY stateChanged)
+
+  // 提示条：同一时间只说一件事，输出未知优先，其次故障锁存，再次一般提示
+  Q_PROPERTY(QString noticeTone READ noticeTone NOTIFY stateChanged)
+  Q_PROPERTY(QString noticeTitle READ noticeTitle NOTIFY stateChanged)
+  Q_PROPERTY(QString noticeText READ noticeText NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList noticeActions READ noticeActions NOTIFY stateChanged)
+
+  // 保存与关闭对话框。saveStage 取空串、drafts 或 confirm；
+  // closeStage 取空串、output 或 unsaved。
+  Q_PROPERTY(QString saveStage READ saveStage NOTIFY stateChanged)
+  Q_PROPERTY(int saveDraftCount READ saveDraftCount NOTIFY stateChanged)
+  Q_PROPERTY(QStringList saveChanges READ saveChanges NOTIFY stateChanged)
+  Q_PROPERTY(bool canConfirmSave READ canConfirmSave NOTIFY stateChanged)
+  Q_PROPERTY(bool canWriteDrafts READ canWriteDrafts NOTIFY stateChanged)
+  Q_PROPERTY(QString closeStage READ closeStage NOTIFY stateChanged)
+  Q_PROPERTY(QString closeTitle READ closeTitle NOTIFY stateChanged)
+  Q_PROPERTY(QString closeText READ closeText NOTIFY stateChanged)
+
+  // 设备页
+  Q_PROPERTY(QString deviceUid READ deviceUid NOTIFY stateChanged)
+  Q_PROPERTY(QString linkDetailText READ linkDetailText NOTIFY stateChanged)
+  Q_PROPERTY(QVariantMap nextStep READ nextStep NOTIFY stateChanged)
+  Q_PROPERTY(QVariantList stages READ stages NOTIFY stateChanged)
+
+  // 设备连接状态
   Q_PROPERTY(
       QString refreshButtonText READ refreshButtonText NOTIFY stateChanged)
   Q_PROPERTY(QString refreshButtonTooltip READ refreshButtonTooltip NOTIFY
@@ -149,12 +178,17 @@ class WorkbenchApp final : public QObject {
   Q_PROPERTY(bool ramDetailVisible READ ramDetailVisible NOTIFY stateChanged)
 
  public:
+  /** 左侧主导航的页面，顺序即显示顺序。标定、试转、排查三页共用
+   * HardwareGuideViewModel，当前是哪一页由它决定。 */
   enum Tab {
     DeviceTab = 0,
-    ToneTab = 1,
-    WaveTab = 2,
-    MotorsTab = 3,
-    AppearanceTab = 4,
+    CalibrationTab = 1,
+    SpinTab = 2,
+    ToneTab = 3,
+    DiagnoseTab = 4,
+    WaveTab = 5,
+    MotorsTab = 6,
+    AppearanceTab = 7,
   };
   Q_ENUM(Tab)
 
@@ -181,22 +215,52 @@ class WorkbenchApp final : public QObject {
   guide::SpinController& spinController() { return spin_controller_; }
   ToneController* toneController() { return tone_controller_; }
 
-  int currentTab() const { return current_tab_; }
+  int currentTab() const { return guide_open_ ? guideTab() : current_tab_; }
   QStringList tabLabels() const;
-  bool navEnabled() const { return !worker_ && !spin_active_; }
-  bool deviceStripVisible() const {
-    return current_tab_ == DeviceTab || current_tab_ == ToneTab;
-  }
-  QString bannerConnectionText() const { return banner_connection_text_; }
-  QColor bannerConnectionDotColor() const {
-    return banner_connection_dot_color_;
-  }
+  /** 试转或标定正在输出，只能停在当前页。 */
+  bool navLocked() const;
   QString feedbackText() const { return feedback_text_; }
   bool feedbackVisible() const { return !feedback_text_.isEmpty(); }
 
-  QColor deviceLinkDotColor() const { return device_link_dot_color_; }
-  QString deviceSummaryText() const { return device_summary_text_; }
-  QString deviceSummaryTooltip() const { return device_summary_tooltip_; }
+  bool linkAvailable() const;
+  QString linkText() const;
+  QString linkTone() const;
+  QString linkFirmware() const;
+  bool readingsVisible() const;
+  QString outputText() const;
+  QString outputTone() const;
+  /** 板卡没有母线采样，显示 RAM 中设定的 bus_voltage_v。 */
+  QString busVoltageText() const;
+  QString protectionText() const;
+  QString protectionTone() const;
+  QString flashText() const;
+  QString flashTone() const;
+  QVariantMap flashAction() const;
+  bool canEmergencyStop() const;
+  /** 音频正在发声。输出未知时不算：那时能做的是核对状态，不是停止发声。 */
+  bool toneOutputActive() const {
+    return tone_output_locked_ && !toneUnknown();
+  }
+
+  QString noticeTone() const;
+  QString noticeTitle() const;
+  QString noticeText() const;
+  QVariantList noticeActions() const;
+
+  QString saveStage() const;
+  int saveDraftCount() const;
+  QStringList saveChanges() const;
+  bool canConfirmSave() const;
+  bool canWriteDrafts() const;
+  QString closeStage() const { return close_stage_; }
+  QString closeTitle() const;
+  QString closeText() const;
+
+  QString deviceUid() const { return device_uid_; }
+  QString linkDetailText() const;
+  QVariantMap nextStep() const;
+  QVariantList stages() const;
+
   QString refreshButtonText() const { return refresh_button_text_; }
   QString refreshButtonTooltip() const { return refresh_button_tooltip_; }
   bool canRefresh() const { return can_refresh_; }
@@ -273,11 +337,27 @@ class WorkbenchApp final : public QObject {
   Q_INVOKABLE void requestRefresh();
   Q_INVOKABLE void openStatusDialog() { setStatusDialogOpen(true); }
   Q_INVOKABLE void navigateSelectedAction();
+  /** 直接处理就绪表第 row 行：已就绪去执行页，未就绪去补条件。 */
+  Q_INVOKABLE void navigateReadiness(int row);
   Q_INVOKABLE void requestReadRam();
   Q_INVOKABLE void exportRamBackupUrl(const QUrl& url);
   Q_INVOKABLE void exportRamBackupPath(const QString& path);
   Q_INVOKABLE void openBoardMap();
   Q_INVOKABLE bool canCloseWindow();
+
+  /** 向当前占用连接的一方发出急停；空闲时直接对板卡急停。 */
+  Q_INVOKABLE void emergencyStop();
+  /** 执行提示条、顶栏或设备页给出的动作，id 取自对应的 *Actions 数据。 */
+  Q_INVOKABLE void runShellAction(const QString& id);
+  Q_INVOKABLE void dismissSave();
+  Q_INVOKABLE void dropDrafts();
+  Q_INVOKABLE void writeDrafts();
+  Q_INVOKABLE void confirmSave();
+  Q_INVOKABLE void dismissClose();
+  /** 关闭对话框的主动作：输出中则停机后关闭，未保存则直接关闭。 */
+  Q_INVOKABLE void confirmClose();
+  /** 未保存时先走保存流程，存好后再由用户关闭。 */
+  Q_INVOKABLE void saveBeforeClose();
 
   // 命令行参数导航与本地 IPC 代理入口
   bool startGuiProxy(const QString& serverName = {});
@@ -323,6 +403,23 @@ class WorkbenchApp final : public QObject {
   void initSpinConnections();
   void initDeviceConnections();
 
+  /** 当前占用输出的一方。读写参数、保存和清故障不算输出。 */
+  enum class OutputOwner { None, Spin, Calibration, Tone };
+
+  int guideTab() const;
+  OutputOwner outputOwner() const;
+  bool heldByOutput(int target);
+  void stopOutput();
+  void openGuide();
+  void handleGuideStateChanged();
+  void setNote(const QString& text, const QString& action_label = {},
+               const QString& action_id = {});
+  QString connectionName() const;
+  bool faultLatched() const;
+  QVariantMap calibrationStep(int index) const;
+  void openSaveDialog();
+  void finishPendingClose();
+
   void completeSelectTab(int index);
   void ensureTonePage();
   void ensureWavePage();
@@ -352,14 +449,15 @@ class WorkbenchApp final : public QObject {
   bool parameterWriteActive() const;
   void readSpinParameters();
   void writeParameters(const QJsonObject& values, ParameterOperation origin);
-  bool linkAvailable() const;
   bool spinRunning() const;
 
   void showFeedback(const QString& message);
   void updateFeedback();
-  void updateDeviceSummary();
   bool calibrationOutputUnknown() const;
   bool outputUnknown() const;
+  /** 音频输出未知。它由音频控制器自行核对，所以不并入 outputUnknown()。 */
+  bool toneUnknown() const;
+  bool anyOutputUnknown() const { return outputUnknown() || toneUnknown(); }
   QString calibrationSaveKey(const QString& uid) const;
   void recordCalibrationSave(const QString& uid, const QJsonObject& saved);
 
@@ -368,7 +466,6 @@ class WorkbenchApp final : public QObject {
   void readRam(const QString& path);
   void cancelWorker();
   void updateButtons();
-  void updateBannerConnection();
 
   device::GuiProxyStatus proxyStatus() const;
   void executeProxyCommand(const QString& command, int timeoutMs,
@@ -404,10 +501,10 @@ class WorkbenchApp final : public QObject {
   AppearanceEditorModel* appearance_editor_ = nullptr;
 
   int current_tab_ = DeviceTab;
+  bool guide_open_ = false;
   bool tone_output_locked_ = false;
   bool tone_holds_link_ = false;
   bool tone_parameters_pending_ = false;
-  bool close_after_tone_ = false;
 
   QTimer read_progress_timer_;
   QThread* worker_ = nullptr;
@@ -456,11 +553,18 @@ class WorkbenchApp final : public QObject {
   bool can_telemetry_checked_ = false;
   bool can_telemetry_enabled_ = false;
 
-  QString banner_connection_text_;
-  QColor banner_connection_dot_color_;
-  QColor device_link_dot_color_;
-  QString device_summary_text_;
-  QString device_summary_tooltip_;
+  QString note_action_label_;
+  QString note_action_id_;
+  bool powered_off_ = false;
+  bool save_open_ = false;
+  QString close_stage_;
+  bool close_after_stop_ = false;
+  bool discard_unsaved_ = false;
+  // 保存过、还没断电重启核对的板卡 UID。
+  QSet<QString> verify_pending_;
+  QString worker_action_;
+  bool spin_ran_ = false;
+
   QString refresh_button_text_;
   QString refresh_button_tooltip_;
   bool can_refresh_ = false;

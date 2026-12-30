@@ -524,8 +524,7 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
         }
       }
     }
-    if (result.output_unknown)
-      result.message += u" 未确认关桥，请独立断电后重新连接。"_s;
+    if (result.output_unknown) result.message += u" 没有确认关桥。"_s;
   }
   return result;
 }

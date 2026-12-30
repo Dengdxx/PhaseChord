@@ -31,7 +31,6 @@ inline constexpr int kStreamPumpMaxMs = 15;
 inline constexpr int kHeartbeatIntervalMs = 75;
 inline constexpr int kRunCommandTimeoutMs = 250;
 inline constexpr int kIdleCommandTimeoutMs = 500;
-inline constexpr int kSaveCommandTimeoutMs = 5000;
 inline constexpr int kStopConfirmDeadlineMs = 1500;
 
 QString ReasonMessage(const QString& reason);

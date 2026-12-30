@@ -221,7 +221,6 @@ enum class AppearanceTheme::Kind {
   Text,
   WindowText,
   BannerText,
-  BannerMuted,
   PanelText,
   Muted,
   HeaderText,
@@ -458,8 +457,6 @@ QColor AppearanceTheme::roleColor(Kind kind, const QColor& original) const {
       return page_changed ? ink : original;
     case Kind::BannerText:
       return page_changed || banner_changed ? against(banner) : original;
-    case Kind::BannerMuted:
-      return page_changed || banner_changed ? against(banner, 0.28) : original;
     case Kind::PanelText:
       return panelText(original);
     case Kind::Muted: {
@@ -581,10 +578,6 @@ QColor AppearanceTheme::insetSurface() const {
   return roleColor(Kind::InsetSurface, QColor(kDefaultSubtle));
 }
 
-QColor AppearanceTheme::alternateSurface() const {
-  return roleColor(Kind::AlternateSurface, QColor("#f8f6f0"));
-}
-
 QColor AppearanceTheme::disabledSurface() const {
   return roleColor(Kind::DisabledSurface, QColor("#efede6"));
 }
@@ -641,10 +634,6 @@ QColor AppearanceTheme::brandText() const {
   return roleColor(Kind::BannerText, QColor(kDefaultText));
 }
 
-QColor AppearanceTheme::bannerMuted() const {
-  return roleColor(Kind::BannerMuted, QColor("#66645c"));
-}
-
 QColor AppearanceTheme::activeTabText() const {
   return roleColor(Kind::AccentText, QColor("#8a4128"));
 }
@@ -683,10 +672,6 @@ QColor AppearanceTheme::fieldText() const {
 
 QColor AppearanceTheme::protocolText() const {
   return roleColor(Kind::InsetText, QColor(kDefaultText));
-}
-
-QColor AppearanceTheme::waveSourceText() const {
-  return roleColor(Kind::PanelText, QColor("#4d4c46"));
 }
 
 QColor AppearanceTheme::tableSelectionText() const {

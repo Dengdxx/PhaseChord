@@ -37,7 +37,6 @@ class ThemeManager final : public QObject {
   Q_PROPERTY(QColor subtleBackground READ subtleBackground NOTIFY changed)
   Q_PROPERTY(QColor summaryBackground READ summaryBackground NOTIFY changed)
   Q_PROPERTY(QColor detailBackground READ detailBackground NOTIFY changed)
-  Q_PROPERTY(QColor alternateSurface READ alternateSurface NOTIFY changed)
   Q_PROPERTY(QColor plotCanvas READ plotCanvas NOTIFY changed)
   Q_PROPERTY(QColor plotGrid READ plotGrid NOTIFY changed)
   Q_PROPERTY(QColor disabledSurface READ disabledSurface NOTIFY changed)
@@ -56,7 +55,6 @@ class ThemeManager final : public QObject {
   Q_PROPERTY(QColor titleText READ titleText NOTIFY changed)
   Q_PROPERTY(QColor headingText READ headingText NOTIFY changed)
   Q_PROPERTY(QColor brandText READ brandText NOTIFY changed)
-  Q_PROPERTY(QColor bannerMuted READ bannerMuted NOTIFY changed)
   Q_PROPERTY(QColor activeTabText READ activeTabText NOTIFY changed)
   Q_PROPERTY(QColor controlText READ controlText NOTIFY changed)
   Q_PROPERTY(QColor mutedText READ mutedText NOTIFY changed)
@@ -67,7 +65,6 @@ class ThemeManager final : public QObject {
   Q_PROPERTY(QColor detailText READ detailText NOTIFY changed)
   Q_PROPERTY(QColor fieldText READ fieldText NOTIFY changed)
   Q_PROPERTY(QColor protocolText READ protocolText NOTIFY changed)
-  Q_PROPERTY(QColor waveSourceText READ waveSourceText NOTIFY changed)
   Q_PROPERTY(QColor selectionText READ selectionText NOTIFY changed)
   Q_PROPERTY(QColor tableSelectionText READ tableSelectionText NOTIFY changed)
   Q_PROPERTY(QColor onPrimary READ onPrimary NOTIFY changed)
@@ -119,7 +116,6 @@ class ThemeManager final : public QObject {
   QColor subtleBackground() const { return theme_.subtleBackground(); }
   QColor summaryBackground() const { return theme_.summaryBackground(); }
   QColor detailBackground() const { return theme_.detailBackground(); }
-  QColor alternateSurface() const { return theme_.alternateSurface(); }
   QColor plotCanvas() const { return theme_.plotCanvas(); }
   QColor plotGrid() const { return theme_.plotGrid(); }
   QColor disabledSurface() const { return theme_.disabledSurface(); }
@@ -136,7 +132,6 @@ class ThemeManager final : public QObject {
   QColor titleText() const { return theme_.titleText(); }
   QColor headingText() const { return theme_.headingText(); }
   QColor brandText() const { return theme_.brandText(); }
-  QColor bannerMuted() const { return theme_.bannerMuted(); }
   QColor activeTabText() const { return theme_.activeTabText(); }
   QColor controlText() const { return theme_.controlText(); }
   QColor mutedText() const { return theme_.mutedText(); }
@@ -147,7 +142,6 @@ class ThemeManager final : public QObject {
   QColor detailText() const { return theme_.detailText(); }
   QColor fieldText() const { return theme_.fieldText(); }
   QColor protocolText() const { return theme_.protocolText(); }
-  QColor waveSourceText() const { return theme_.waveSourceText(); }
   QColor selectionText() const { return theme_.selectionText(); }
   QColor tableSelectionText() const { return theme_.tableSelectionText(); }
   QColor onPrimary() const { return theme_.onPrimary(); }

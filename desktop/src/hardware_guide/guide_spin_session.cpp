@@ -1027,9 +1027,8 @@ void SpinController::requestEmergencyStopAsync(
                 impl_->setPhase(SpinPhase::Fault, u"已急停，PWM 已关断"_s);
                 emit eventLogged(u"急停"_s, u"已发送急停并确认关断 PWM"_s);
               } else {
-                impl_->setPhase(
-                    SpinPhase::Uncertain,
-                    u"急停未能确认关桥，请使用独立断电手段并重新核对状态。"_s);
+                impl_->setPhase(SpinPhase::Uncertain,
+                                u"急停没有得到关桥确认。"_s);
                 emit operationFailed(
                     u"急停未能确认关桥，请独立断电并重新核对。"_s);
               }
@@ -1383,76 +1382,6 @@ void SpinController::writeParameters(const ConsoleFactory& factory,
               Qt::QueuedConnection);
         }
       });
-}
-
-void SpinController::saveToFlash(const ConsoleFactory& factory,
-                                 const QString& expectedUid) {
-  if (impl_->phase != SpinPhase::Idle) {
-    emit operationFailed(u"仅允许在停机空闲状态保存到 Flash。"_s);
-    return;
-  }
-  if (impl_->worker != nullptr) {
-    emit operationFailed(u"工作线程正忙，请稍后再试。"_s);
-    return;
-  }
-  if (impl_->simulated) {
-    emit flashSaved(u"整份配置已保存到模拟 Flash。"_s, {});
-    emit eventLogged(u"保存到 Flash"_s,
-                     u"模拟 RAM 整份配置已保存到模拟 Flash"_s);
-    return;
-  }
-  impl_->startWorker([this, factory, expectedUid](
-                         const std::shared_ptr<bench::EmergencyStopRequest>&
-                             estop,
-                         const std::shared_ptr<std::atomic_bool>& cancel) {
-    try {
-      if (!factory) bench::fail(u"缺少连接句柄。"_s);
-      auto console = factory();
-      impl_->attachShortTaskControls(*console, estop, cancel);
-      if (!expectedUid.isEmpty()) {
-        const auto info = console->exchange(u"info"_s, kIdleCommandTimeoutMs);
-        if (!info.value(u"ok"_s).toBool() ||
-            info.value(u"board_uid"_s).toString() != expectedUid) {
-          bench::fail(u"板卡身份已变化，请重新读取设备状态。"_s);
-        }
-      }
-      const auto status = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
-      if (!IsStoppedStatus(status) || status.value(u"state"_s) != u"idle"_s ||
-          bench::flag(status, u"zero_active"_s)) {
-        bench::fail(u"仅允许在停机空闲且关桥态保存到 Flash。"_s);
-      }
-      QJsonObject saved;
-      if (!expectedUid.isEmpty()) {
-        saved = bench::readConfigurationSnapshot(*console, expectedUid, {});
-      }
-      const auto reply = console->exchange(u"save"_s, kSaveCommandTimeoutMs);
-      if (!reply.value(u"ok"_s).toBool()) {
-        bench::fail(FormatCommandError(u"保存到 Flash 被拒绝"_s, reply));
-      }
-      const auto after = console->exchange(u"status"_s, kIdleCommandTimeoutMs);
-      if (!IsStoppedStatus(after) || after.value(u"state"_s) != u"idle"_s) {
-        bench::fail(u"保存后未能确认空闲关桥状态，请重新读取设备状态。"_s);
-      }
-      console.reset();
-      if (impl_->shutdownRequested.load()) return;
-      QMetaObject::invokeMethod(
-          this,
-          [this, saved] {
-            emit flashSaved(u"整份配置已保存到 Flash，掉电重启后继续生效。"_s,
-                            saved);
-            emit eventLogged(u"保存到 Flash"_s,
-                             u"实机 RAM 整份配置与补偿表已写入 Flash"_s);
-          },
-          Qt::QueuedConnection);
-    } catch (const std::exception& error) {
-      if (estop) estop->complete(false);
-      if (impl_->shutdownRequested.load()) return;
-      const auto msg = QString::fromUtf8(error.what());
-      QMetaObject::invokeMethod(
-          this, [this, msg] { emit operationFailed(msg); },
-          Qt::QueuedConnection);
-    }
-  });
 }
 
 }  // namespace guide
