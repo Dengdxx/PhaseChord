@@ -149,6 +149,27 @@ void TestCrudAndQmlLayout(const QString& path, const QString& screenshot) {
     Require(!vm.editing() && vm.pendingConfirmKind().isEmpty(),
             "cancelling without changes must return to read-only at once");
 
+    // 添加参数后直接就能输入原名。
+    view.resize(1120, 720);
+    vm.startEditing();
+    QCoreApplication::processEvents();
+    auto* add_row = root->findChild<QQuickItem*>(u"motorProfileAddRow"_s);
+    Require(add_row != nullptr && add_row->isVisible(), "add-row button");
+    QMetaObject::invokeMethod(add_row, "clicked");
+    QCoreApplication::processEvents();
+    auto* focus = view.activeFocusItem();
+    Require(vm.totalFieldCount() == 38 && focus != nullptr &&
+                focus->inherits("QQuickTextEdit") &&
+                focus->property("text").toString().isEmpty(),
+            "a new parameter row must take the keyboard focus");
+    vm.removeRow(37);
+    vm.cancelEditing();
+    vm.confirmPendingDiscard();
+    Require(!vm.editing(), "discarding returns to the saved profile");
+    Require(vm.profiles().first().toMap()[u"subtitle"_s].toString().contains(
+                u"2804 · A0"_s),
+            "the list must tell model and revision apart");
+
     // 增量 CRUD：新建、重复字段名、筛选清除与保存
     vm.requestNewProfile();
     Require(vm.editing() && vm.totalFieldCount() == 0 && vm.name().isEmpty(),
