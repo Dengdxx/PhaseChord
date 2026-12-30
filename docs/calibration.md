@@ -89,7 +89,7 @@ phasechord.exe --cli cal-quality build/bench/cal-001 build/bench/cal-002 build/b
 
 ## 在线参数辨识（identify-motor）
 
-工作台 **标定校准** 页与 CLI 将上述单项校准与两项上位机在线辨识编排为 **3 个工装阶段 × 7 步解耦流程**，避免重复装夹与重复补偿：
+工作台 **标定** 页与 CLI 将上述单项校准与两项上位机在线辨识编排为 **3 个工装阶段 × 7 步解耦流程**，避免重复装夹与重复补偿：
 
 | 工装阶段 | 步骤 | 执行方 | 说明与隔离 |
 | --- | --- | --- | --- |
@@ -149,7 +149,7 @@ phasechord.exe --cli identify-load --port COM5 --power --apply --amplitude-turns
 
 前馈更新滞后会使 `B` 产生偏差，对 `J` 和摩擦影响很小。仿真中重力矩为 6–20 mN·m，更新率不低于 100 Hz 时 `B` 的力矩误差在 7% 以内，降到 20 Hz 时达 17%。
 
-**查看结果**：`--out` 目录中的 `result.json` 在 `metrics` 下记录四个参数、残差 `torque_rms_nm` 和正反向有效窗口数，`trace.csv` 保存激励波形，可在工作台 **波形分析** 页打开。`B` 在低速时占总力矩的比例很小，相对误差会偏大，按 `B × 峰值速度` 折算的力矩误差判断。
+**查看结果**：`--out` 目录中的 `result.json` 在 `metrics` 下记录四个参数、残差 `torque_rms_nm` 和正反向有效窗口数，`trace.csv` 保存激励波形，可在工作台 **波形** 页打开。`B` 在低速时占总力矩的比例很小，相对误差会偏大，按 `B × 峰值速度` 折算的力矩误差判断。
 
 `--apply` 不清除已建立的机械参考。逐项写入中途失败时，先前写入的参数保留在 RAM 中，重新运行或重启即可恢复一致。复核跟随误差后，按下一节保存到 Flash。[流程实现](../desktop/src/cli/load_identification.cpp)、[仿真回归](../desktop/tests/cli/load_identification_test.cpp)
 

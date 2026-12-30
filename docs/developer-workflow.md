@@ -41,7 +41,7 @@ phasechord.exe --cli trial fault --fault adc --injection-duration-ms 1000 --dry-
 
 具体参数通过对应 `--help` 查询。带输出动作的主机限时不是硬实时断电保证，仍保留固件 PWM 到时、校准总时限及闭环看门狗；参数或传输状态未知时不自动重发、保存或续跑。确认关桥后才切换探头、供电、夹具或行程条件。
 
-算法调试先保存基线，逐项改变研究变量，并记录方向、激励、载荷、温度、实际采样间隔和观测量。GUI 表单当前暴露 **标定参数…**（6 项）与 **电机试转**（25 项）共 31 个键的 RAM 编辑（另有 `min_duty`、`stop_ramp_a_s`、`command_timeout_ms` 仅随读回展示）；共用执行器白名单 `guiWritableParamKeys` 共允许 39 个键（另含 `position_filter_hz`、`trajectory_decel_turns_s2`、`pll_filter_hz`，以及惯量、摩擦和粘滞前馈的 5 项参数）。试转运行及停机过程中禁止调参，关桥空闲后逐键写入并读回。批量写入失败不回滚，已确认生效的键同步到界面，其余结果须重新读取 RAM 核对。PLL/延迟、PWM 频率、停机斜坡、看门狗、手动设置惯量/摩擦/粘滞及完整配置的应用或恢复仍走 CLI，再重新读回。对照可以显示差值，但未采集的参数、其他工况差异或证据不足时不能自动断言候选更好。[GUI 写入边界](../desktop/PRODUCT.md#操作边界)、[机械辨识](mechanics.md)
+算法调试先保存基线，逐项改变研究变量，并记录方向、激励、载荷、温度、实际采样间隔和观测量。GUI 表单当前暴露 **标定** 的本步限值（6 项）与 **试转** 的参数表（25 项）共 31 个键的 RAM 编辑（另有 `min_duty`、`stop_ramp_a_s`、`command_timeout_ms` 仅随读回展示）；共用执行器白名单 `guiWritableParamKeys` 共允许 39 个键（另含 `position_filter_hz`、`trajectory_decel_turns_s2`、`pll_filter_hz`，以及惯量、摩擦和粘滞前馈的 5 项参数）。试转运行及停机过程中禁止调参，关桥空闲后逐键写入并读回。批量写入失败不回滚，已确认生效的键同步到界面，其余结果须重新读取 RAM 核对。PLL/延迟、PWM 频率、停机斜坡、看门狗、手动设置惯量/摩擦/粘滞及完整配置的应用或恢复仍走 CLI，再重新读回。对照可以显示差值，但未采集的参数、其他工况差异或证据不足时不能自动断言候选更好。[GUI 写入边界](../desktop/PRODUCT.md#操作边界)、[机械辨识](mechanics.md)
 
 ## 读取设备和就绪状态
 
@@ -96,7 +96,7 @@ phasechord.exe --cli trial iq-step --amps -0.1 --hold-s 0.5 --timeout-s 2 --max-
 2. 将 `--dry-run` 换成 `--port COM5 --power --out RUN_DIR`，每轮使用一个新目录，分别执行正、负阶跃。工具先检查零电流基线，再触发阶跃，保持期间发送心跳，最后请求停机。当前固件不发送快环录波，工具保留状态轮询与有界动作。确认轴回到 `idle` 且已关桥，查看 `result.json` 中的稳态电流误差、限幅及截止余量。
 3. 用外部示波器和适用的电流探头捕获电流变化、上升沿、过冲和停机斜坡，将波形、测量条件与本轮目录一起归档。状态轮询只能核对已观察到的读数，不能证明高频峰值或瞬态指标；这些波形检查在 CLI 中保持 `pending`，由外测补足。
 
-兼容旧固件时，还可在工作台的 **波形分析** 中打开试验目录的 `trace.csv`。`iq_rise_10_90_s` 按跨过两个阈值的样本线性插值，`iq_settled_in_capture_s` 从首样点起算且要求末尾至少三个样点保持在容差带内。未捕获对应区间时该值为 `null`。串口分频被提升或检测到丢样时，这两项均为 `null`，通过阈值的 Id 峰值检查也标为 `pending`。即使 `resolution_limited=false`，实际样点间隔或激励首末覆盖仍可能不足；不能把未观察到的尖峰记为合格。实际分频、丢样及采集记录见 `result.json` 的 `trace_actions`。
+兼容旧固件时，还可在工作台的 **波形** 页中打开试验目录的 `trace.csv`。`iq_rise_10_90_s` 按跨过两个阈值的样本线性插值，`iq_settled_in_capture_s` 从首样点起算且要求末尾至少三个样点保持在容差带内。未捕获对应区间时该值为 `null`。串口分频被提升或检测到丢样时，这两项均为 `null`，通过阈值的 Id 峰值检查也标为 `pending`。即使 `resolution_limited=false`，实际样点间隔或激励首末覆盖仍可能不足；不能把未观察到的尖峰记为合格。实际分频、丢样及采集记录见 `result.json` 的 `trace_actions`。
 
 正、负方向电流阶跃使用 `trial iq-step --amps <带符号电流>`（或 `trial saturation`、`trial controlled-stop`）分别采集并归档到各自 `--out` 目录。只测一种符号不能完成电流模式验证，比较两轮同一动作时保持正负方向与测试条件一致。
 
