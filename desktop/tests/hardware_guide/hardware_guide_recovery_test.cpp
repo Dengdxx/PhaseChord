@@ -807,6 +807,16 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
                         "save native Qt screenshot");
     }
   }
+  // RAM 读过之后仍能从标定页再读一次，用来核对其他客户端改过的值。
+  int read_requests = 0;
+  QObject read_counter;
+  QObject::connect(cal, &GuideCalibrationViewModel::readRequested,
+                   &read_counter, [&] { ++read_requests; });
+  ClickItem(window, Item(window, u"calibrationRead"_s));
+  RequireRecovery(read_requests == 1,
+                  "the calibration page can read RAM again");
+  AwaitWorkbenchIdle(workbench);
+  SettleEvents();
   cal->selectTailStep(GuideCalibrationViewModel::SaveStep);
   SettleEvents();
   const auto previously_saved = workbench.session().simulatedSavedSnapshot();

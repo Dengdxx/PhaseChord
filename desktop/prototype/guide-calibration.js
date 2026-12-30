@@ -23,7 +23,7 @@
       num: 2, phase: 'B', owner: '固件内置', title: '相电阻与相电感', verb: '开始标定',
       limits: ['calibration_voltage_v', 'calibration_current_a', 'calibration_settle_s', 'calibration_resistance_target_a', 'calibration_resistance_max_beta_ratio'],
       description: '先用两档电压的稳态电流差算相电阻，再用电流瞬态算相电感。电阻失败时不再测电感。',
-      setup: '电机轴已锁紧，可随时断电',
+      setup: '电机轴已锁紧，晃动小于 4 码（0.088°），可随时断电',
       doing: '正在锁轴通电，轴不应转动',
       error: '测阻窗口内转轴移动过大，结果没有写入 RAM。锁紧轴后重跑。',
       isolate: '开环 αβ 脉冲，不走电流环和死区补偿。'
@@ -41,7 +41,7 @@
       num: 4, phase: 'C', owner: '固件内置', title: '换相与低阶编码器', verb: '开始标定',
       limits: ['calibration_voltage_v', 'calibration_current_a', 'calibration_speed_turns_s'],
       description: '正反向慢速扫转，确定编码器方向和换相偏置，同时生成保留 1×–4× 谐波的角度校正表。',
-      setup: '已松开锁轴并卸除外载，正反方向都能转一圈以上',
+      setup: '已松开锁轴并卸除外载，极对数核对过，正反方向都能转一圈以上',
       doing: '正在开环扫转，轴会转动',
       error: '正反方向的偏置对不上，结果没有写入 RAM。检查外载和极对数后重跑。',
       isolate: '开环电压矢量拖动，旁路旧编码器表、齿槽表和前馈。'

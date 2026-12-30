@@ -11,7 +11,7 @@ Item {
     property ThemeManager theme: PcTheme
     required property GuideCalibrationViewModel viewModel
 
-    readonly property bool narrow: width > 0 && width < 820
+    readonly property bool narrow: width > 0 && width < 680
     readonly property bool stepShown: viewModel.tailStep === GuideCalibrationViewModel.NoTail
     readonly property bool finished: stepShown && viewModel.nextStepIndex >= 0
                                      || stepShown && viewModel.readyText === "已完成"
@@ -26,6 +26,12 @@ Item {
         function onStateChanged(): void {
             if (root.viewModel.cancelVisible) root.redoing = false
         }
+    }
+
+    // 上下排时步骤详情在目录下面，选中后滚过去，不然点了像没反应。
+    function revealStep(): void {
+        const view = scroll.contentItem as Flickable
+        if (narrow) view.contentY = Math.max(0, Math.min(stepCard.y, view.contentHeight - view.height))
     }
 
     function toneInk(tone: string): color {
@@ -43,7 +49,12 @@ Item {
         property string summary: ""
         property bool done: false
         property bool attention: false
+        // 结果已经失效，必须重跑；只是建议复测的用 attention。
+        property bool failed: false
         property bool selected: false
+        readonly property color markInk: failed ? root.theme.statusDangerInk
+                                       : attention ? root.theme.statusWarningInk
+                                       : done ? root.theme.statusSuccessInk : root.theme.mutedText
 
         Layout.fillWidth: true
         implicitHeight: 43
@@ -68,14 +79,15 @@ Item {
                 implicitWidth: 22
                 implicitHeight: 22
                 radius: 11
-                color: entry.done ? root.theme.statusSuccessInk : "transparent"
+                color: entry.done ? entry.markInk : "transparent"
                 border.width: entry.done ? 0 : 1
-                border.color: root.theme.mutedText
+                border.color: entry.markInk
 
                 Text {
                     anchors.centerIn: parent
                     text: entry.mark
-                    color: entry.done ? root.theme.surface : root.theme.panelText
+                    color: entry.done ? root.theme.surface
+                         : (entry.failed || entry.attention ? entry.markInk : root.theme.panelText)
                     font.family: "Consolas"
                     font.pixelSize: 12
                     font.weight: Font.Bold
@@ -94,7 +106,7 @@ Item {
             Text {
                 Layout.maximumWidth: 130
                 text: entry.summary
-                color: entry.attention ? root.theme.statusWarningInk : root.theme.mutedText
+                color: entry.failed || entry.attention ? entry.markInk : root.theme.mutedText
                 font.pixelSize: 13
                 elide: Text.ElideRight
             }
@@ -107,6 +119,35 @@ Item {
         font.pixelSize: 14
         lineHeight: 1.25
         wrapMode: Text.WordWrap
+    }
+
+    // 左侧带色条的说明：绿色讲这一步自己怎么隔离，提醒色讲会牵连哪些步骤。
+    component SideNote: RowLayout {
+        id: note
+        property string title: ""
+        property string body: ""
+        property color ink: root.theme.panelText
+        Layout.fillWidth: true
+        Layout.fillHeight: false
+        Layout.alignment: Qt.AlignTop
+        spacing: 10
+        Rectangle {
+            Layout.fillHeight: true
+            implicitWidth: 3
+            radius: 1.5
+            color: note.ink
+        }
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 3
+            Text {
+                text: note.title
+                color: note.ink
+                font.pixelSize: 14
+                font.weight: Font.DemiBold
+            }
+            BodyText { text: note.body }
+        }
     }
 
     T.ScrollView {
@@ -125,7 +166,7 @@ Item {
             PcCard {
                 Layout.fillWidth: root.narrow
                 Layout.fillHeight: !root.narrow
-                Layout.preferredWidth: root.narrow ? -1 : 344
+                Layout.preferredWidth: root.narrow ? -1 : Math.max(272, Math.min(344, root.width * 0.34))
                 padding: 8
 
                 cardContent: ColumnLayout {
@@ -159,7 +200,8 @@ Item {
                                 }
                                 Text {
                                     text: String(itemEntry.modelData.fixtureLabel)
-                                    color: root.theme.mutedText
+                                    color: itemEntry.modelData.fixtureTone === "lock" ? root.theme.statusWarningInk
+                                                                                       : root.theme.mutedText
                                     font.pixelSize: 13
                                 }
                             }
@@ -170,13 +212,14 @@ Item {
                                 mark: String(itemEntry.modelData.stepNum)
                                 summary: String(itemEntry.modelData.summary)
                                 done: itemEntry.dotTone === "done" || itemEntry.dotTone === "stale"
-                                attention: itemEntry.dotTone === "stale" || itemEntry.dotTone === "invalidated"
-                                           || itemEntry.dotTone === "partial"
+                                attention: itemEntry.dotTone === "stale" || itemEntry.dotTone === "partial"
+                                failed: itemEntry.dotTone === "invalidated"
                                 selected: root.stepShown && Number(itemEntry.modelData.index) === root.viewModel.selectedIndex
                                 enabled: root.viewModel.itemsEnabled
                                 onClicked: {
                                     root.redoing = false
                                     root.viewModel.selectItem(Number(itemEntry.modelData.index))
+                                    root.revealStep()
                                 }
                             }
                         }
@@ -204,7 +247,10 @@ Item {
                             attention: modelData.warn
                             selected: root.viewModel.tailStep === modelData.step
                             enabled: root.viewModel.itemsEnabled
-                            onClicked: root.viewModel.selectTailStep(modelData.step)
+                            onClicked: {
+                                root.viewModel.selectTailStep(modelData.step)
+                                root.revealStep()
+                            }
                         }
                     }
 
@@ -214,6 +260,7 @@ Item {
 
             // ── 当前步骤 ──────────────────────────────────────────────────
             PcCard {
+                id: stepCard
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 padding: 22
@@ -419,7 +466,7 @@ Item {
 
                                 GridLayout {
                                     Layout.fillWidth: true
-                                    columns: root.width < 620 ? 1 : 2
+                                    columns: stepBox.width < 460 ? 1 : 2
                                     columnSpacing: 12
                                     rowSpacing: 10
 
@@ -679,10 +726,30 @@ Item {
                         }
                     }
 
+                    RowLayout {
+                        visible: root.stepShown
+                        Layout.fillWidth: true
+                        Layout.bottomMargin: -8
+                        Text {
+                            Layout.fillWidth: true
+                            text: "当前 RAM"
+                            color: root.theme.mutedText
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                        }
+                        PcLink {
+                            objectName: "calibrationRead"
+                            fontSize: 13
+                            text: "重新读取"
+                            enabled: root.viewModel.canReadRam
+                            onClicked: root.viewModel.requestReadRam()
+                        }
+                    }
+
                     GridLayout {
                         visible: root.stepShown
                         Layout.fillWidth: true
-                        columns: root.narrow ? 2 : Math.max(1, Math.min(4, root.viewModel.metrics.length))
+                        columns: Math.max(1, Math.min(stepCard.width < 520 ? 2 : 4, root.viewModel.metrics.length))
                         columnSpacing: 24
                         rowSpacing: 12
                         uniformCellWidths: true
@@ -857,34 +924,20 @@ Item {
                     GridLayout {
                         visible: root.stepShown
                         Layout.fillWidth: true
-                        columns: root.narrow ? 1 : 2
+                        columns: stepCard.width < 520 ? 1 : 2
                         columnSpacing: 32
                         rowSpacing: 12
                         uniformCellWidths: true
 
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.alignment: Qt.AlignTop
-                            spacing: 3
-                            Text {
-                                text: "执行期间"
-                                color: root.theme.headingText
-                                font.pixelSize: 14
-                                font.weight: Font.DemiBold
-                            }
-                            BodyText { text: root.viewModel.isolationText }
+                        SideNote {
+                            title: "执行期间"
+                            body: root.viewModel.isolationText
+                            ink: root.theme.statusSuccessInk
                         }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.alignment: Qt.AlignTop
-                            spacing: 3
-                            Text {
-                                text: "重跑的影响"
-                                color: root.theme.headingText
-                                font.pixelSize: 14
-                                font.weight: Font.DemiBold
-                            }
-                            BodyText { text: root.viewModel.invalidationText }
+                        SideNote {
+                            title: "重跑的影响"
+                            body: root.viewModel.invalidationText
+                            ink: root.theme.statusWarningInk
                         }
                     }
                 }
