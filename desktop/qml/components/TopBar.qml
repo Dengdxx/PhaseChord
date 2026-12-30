@@ -15,7 +15,7 @@ Rectangle {
     required property WinFramelessHelper chrome
 
     // 无边框窗口据此区分可拖动区域与控件。
-    readonly property Item connectionArea: connectionChip
+    readonly property Item connectionArea: linkArea
     readonly property Item controlArea: controls
     readonly property Item maximizeButton: maxButton
 
@@ -107,79 +107,128 @@ Rectangle {
             }
         }
 
-        T.AbstractButton {
-            id: connectionChip
-            objectName: "bannerConnection"
+        // 整段都要能悬停和点击，Windows 下不能算进可拖动的标题区。
+        RowLayout {
+            id: linkArea
+            spacing: root.width < 900 ? 12 : 18
             Layout.alignment: Qt.AlignVCenter
-            Layout.maximumWidth: root.width < 900 ? 150 : 230
-            implicitWidth: chipRow.implicitWidth + 20
-            implicitHeight: 30
-            leftPadding: 10
-            rightPadding: 10
-            focusPolicy: Qt.StrongFocus
-            hoverEnabled: true
-            Accessible.name: "连接：" + root.app.linkText + "，打开设备页"
-            onClicked: root.app.selectTab(WorkbenchApp.DeviceTab)
 
-            background: Rectangle {
-                radius: 5
-                color: connectionChip.hovered ? root.theme.controlHover : root.theme.background
-                border.width: connectionChip.visualFocus ? 2 : 1
-                border.color: connectionChip.visualFocus ? root.theme.focusColor : root.theme.controlLine
+            T.AbstractButton {
+                id: connectionChip
+                objectName: "bannerConnection"
+                Layout.alignment: Qt.AlignVCenter
+                Layout.maximumWidth: root.width < 900 ? 150 : 230
+                implicitWidth: chipRow.implicitWidth + 20
+                implicitHeight: 30
+                leftPadding: 10
+                rightPadding: 10
+                focusPolicy: Qt.StrongFocus
+                hoverEnabled: true
+                Accessible.name: "连接：" + root.app.linkText + "，打开设备页"
+                onClicked: root.app.selectTab(WorkbenchApp.DeviceTab)
+
+                background: Rectangle {
+                    radius: 5
+                    color: connectionChip.hovered ? root.theme.controlHover : root.theme.background
+                    border.width: connectionChip.visualFocus ? 2 : 1
+                    border.color: connectionChip.visualFocus ? root.theme.focusColor : root.theme.controlLine
+                }
+
+                contentItem: RowLayout {
+                    id: chipRow
+                    spacing: 8
+                    Rectangle {
+                        objectName: "deviceLinkDot"
+                        implicitWidth: 8
+                        implicitHeight: 8
+                        radius: 4
+                        color: root.toneColor(root.app.linkTone, root.theme.mutedText)
+                    }
+                    Text {
+                        objectName: "connection"
+                        text: root.app.linkText
+                        color: root.theme.controlText
+                        font.pixelSize: 14
+                        elide: Text.ElideMiddle
+                        Layout.fillWidth: true
+                    }
+                    Text {
+                        visible: text.length > 0
+                        text: root.app.linkFirmware
+                        color: root.theme.mutedText
+                        font.pixelSize: 14
+                    }
+                }
             }
 
-            contentItem: RowLayout {
-                id: chipRow
-                spacing: 8
-                Rectangle {
-                    objectName: "deviceLinkDot"
-                    implicitWidth: 8
-                    implicitHeight: 8
-                    radius: 4
-                    color: root.toneColor(root.app.linkTone, root.theme.mutedText)
+            T.AbstractButton {
+                id: refreshButton
+                objectName: "bannerRefresh"
+                Layout.alignment: Qt.AlignVCenter
+                Layout.leftMargin: 6 - linkArea.spacing
+                visible: root.app.linkConnected && root.width >= 760
+                implicitWidth: 30
+                implicitHeight: 30
+                enabled: root.app.canRefresh
+                focusPolicy: Qt.StrongFocus
+                hoverEnabled: true
+                Accessible.name: "只读刷新"
+                T.ToolTip.visible: hovered
+                T.ToolTip.delay: 450
+                T.ToolTip.text: ["只读刷新，不会转动电机", root.app.refreshButtonTooltip].filter(line => line.length > 0).join("\n")
+                onClicked: root.app.requestRefresh()
+
+                background: Rectangle {
+                    radius: 5
+                    color: refreshButton.hovered && refreshButton.enabled ? root.theme.controlHover : "transparent"
+                    border.width: refreshButton.visualFocus ? 2 : 0
+                    border.color: root.theme.focusColor
                 }
-                Text {
-                    objectName: "connection"
-                    text: root.app.linkText
-                    color: root.theme.controlText
-                    font.pixelSize: 14
-                    elide: Text.ElideMiddle
-                    Layout.fillWidth: true
-                }
-                Text {
-                    visible: text.length > 0
-                    text: root.app.linkFirmware
-                    color: root.theme.mutedText
-                    font.pixelSize: 14
+                contentItem: Item {
+                    Shape {
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        preferredRendererType: Shape.CurveRenderer
+                        ShapePath {
+                            scale: Qt.size(16 / 24, 16 / 24)
+                            strokeWidth: 1.5
+                            strokeColor: refreshButton.enabled ? root.theme.controlText : root.theme.disabledText
+                            fillColor: "transparent"
+                            capStyle: ShapePath.RoundCap
+                            joinStyle: ShapePath.RoundJoin
+                            PathSvg { path: "M20 8A8.5 8.5 0 0 0 5 7M5 3V7H9M4 16A8.5 8.5 0 0 0 19 17M19 21V17H15" }
+                        }
+                    }
                 }
             }
-        }
 
-        Reading {
-            objectName: "readingOutput"
-            visible: root.app.readingsVisible
-            label: "输出"
-            value: root.app.outputText
-            tone: root.app.outputTone
-        }
-        Reading {
-            objectName: "readingBus"
-            visible: root.app.readingsVisible && root.width >= 1080
-            label: "母线"
-            value: root.app.busVoltageText
-            strong: false
+            Reading {
+                objectName: "readingOutput"
+                visible: root.app.readingsVisible
+                label: "输出"
+                value: root.app.outputText
+                tone: root.app.outputTone
+            }
+            Reading {
+                objectName: "readingBus"
+                visible: root.app.readingsVisible && root.width >= 1080
+                label: "母线"
+                value: root.app.busVoltageText
+                strong: false
 
-            HoverHandler { id: busHover }
-            T.ToolTip.visible: busHover.hovered
-            T.ToolTip.delay: 450
-            T.ToolTip.text: "按 RAM 中的 bus_voltage_v 显示，板卡不测量母线电压"
-        }
-        Reading {
-            objectName: "readingProtection"
-            visible: root.app.readingsVisible && root.width >= 900
-            label: "保护"
-            value: root.app.protectionText
-            tone: root.app.protectionTone
+                HoverHandler { id: busHover }
+                T.ToolTip.visible: busHover.hovered
+                T.ToolTip.delay: 450
+                T.ToolTip.text: "按 RAM 中的 bus_voltage_v 显示，板卡不测量母线电压"
+            }
+            Reading {
+                objectName: "readingProtection"
+                visible: root.app.readingsVisible && root.width >= 900
+                label: "保护"
+                value: root.app.protectionText
+                tone: root.app.protectionTone
+            }
         }
 
         Item { Layout.fillWidth: true }

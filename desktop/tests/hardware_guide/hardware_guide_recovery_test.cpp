@@ -993,6 +993,16 @@ void CheckCalibrationPage(WorkbenchApp& workbench, QQuickWindow& window,
   RequireRecovery(
       !workbench.feedbackVisible() && workbench.feedbackText().isEmpty(),
       "manual refresh clears the stale operation failure");
+  for (const int tab : {WorkbenchApp::CalibrationTab, WorkbenchApp::SpinTab,
+                        WorkbenchApp::ToneTab, WorkbenchApp::DiagnoseTab}) {
+    workbench.selectTab(tab);
+    SettleEvents();
+    ClickItem(window, Item(window, u"bannerRefresh"_s));
+    RequireRecovery(workbench.session().busy() && workbench.currentTab() == tab,
+                    "the board can be read again without leaving the page");
+    AwaitWorkbenchIdle(workbench);
+  }
+  workbench.selectTab(WorkbenchApp::DeviceTab);
   workbench.selectSourceIndex(0);
   SettleEvents();
   RequireRecovery(!cal->canStartCalibration() && !cal->showCurve(),
