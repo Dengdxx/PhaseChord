@@ -676,6 +676,15 @@ Item {
                                 T.SplitView.preferredHeight: root.viewModel.showAnalysisPlot ? plotSplit.height * 0.62 : plotSplit.height
                                 T.SplitView.minimumHeight: 120
 
+                                // 双击图的边缘切换全屏，中间的双击留给波形测量。
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onDoubleClicked: function(mouse: var): void {
+                                        if (mouse.x < 10 || mouse.y < 10 || mouse.x > width - 10 || mouse.y > height - 10)
+                                            root.viewModel.chartFullScreen = !root.viewModel.chartFullScreen
+                                    }
+                                }
+
                                 Text {
                                     visible: root.plot.trackCount === 0
                                     anchors.centerIn: parent

@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonObject>
+#include <QMouseEvent>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickView>
@@ -660,6 +661,27 @@ int main(int argc, char** argv) {
   Require(!vm.timePlot()->hasCursors() && !readouts->isVisible(),
           "full screen must be able to clear cursors");
   vm.setChartFullScreen(false);
+
+  // 双击图的边缘和按 F11 一样，切换全屏。
+  auto* plot_panel = item(u"wavePlotPanel"_s);
+  for (const bool expanded : {true, false}) {
+    QCoreApplication::processEvents();
+    Q_UNUSED(view.grabWindow());
+    const QPointF edge = plot_panel->mapToScene(QPointF(4, 40));
+    // 顺序和系统送来的一致：第二次按下之后才补一个双击事件。
+    for (const auto type :
+         {QEvent::MouseButtonPress, QEvent::MouseButtonRelease,
+          QEvent::MouseButtonPress, QEvent::MouseButtonDblClick,
+          QEvent::MouseButtonRelease}) {
+      QMouseEvent mouse(
+          type, edge, view.mapToGlobal(edge), Qt::LeftButton,
+          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+          Qt::NoModifier);
+      QCoreApplication::sendEvent(&view, &mouse);
+    }
+    Require(vm.chartFullScreen() == expanded,
+            "double-clicking the plot edge must toggle full screen");
+  }
 
   // 窄窗口里图和通道表上下排，滚轮要能滚到通道表。
   view.resize(700, 560);
