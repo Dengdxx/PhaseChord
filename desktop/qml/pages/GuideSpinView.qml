@@ -199,16 +199,17 @@ Item {
     Flickable {
         anchors.fill: parent
         contentWidth: width
-        contentHeight: root.narrow ? outerGrid.implicitHeight : height
-        interactive: root.narrow
+        contentHeight: root.narrow ? outerGrid.implicitHeight
+                                   : Math.max(height, scopePane.implicitHeight - scopeCard.implicitHeight + scopeCard.minimumHeight)
+        interactive: contentHeight > height
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        T.ScrollBar.vertical: T.ScrollBar { visible: root.narrow }
+        T.ScrollBar.vertical: T.ScrollBar {}
 
         GridLayout {
             id: outerGrid
             width: parent.width
-            height: root.narrow ? implicitHeight : root.height
+            height: parent.height
             columns: root.narrow ? 1 : 2
             columnSpacing: 14
             rowSpacing: 12
@@ -221,6 +222,9 @@ Item {
                 Layout.fillWidth: root.narrow
                 Layout.preferredWidth: root.narrow ? -1 : Math.max(430, Math.min(500, root.width * 0.4))
                 Layout.fillHeight: !root.narrow
+                // 右栏撑高页面时左栏仍和窗口等高，启动按钮留在视野里。
+                Layout.maximumHeight: root.narrow ? Number.POSITIVE_INFINITY : root.height
+                Layout.alignment: Qt.AlignTop
 
                 cardContent: [
                     Rectangle {
@@ -695,6 +699,7 @@ Item {
 
             // ── 右栏：读数、裕量和示波 ────────────────────────────────────
             ColumnLayout {
+                id: scopePane
                 objectName: "spinScopePane"
                 Layout.fillWidth: true
                 Layout.fillHeight: !root.narrow
@@ -778,6 +783,7 @@ Item {
                 }
 
                 GuideSpinScopeCard {
+                    id: scopeCard
                     viewModel: root.viewModel
                     narrow: root.narrow
                     hintMaxWidth: root.width

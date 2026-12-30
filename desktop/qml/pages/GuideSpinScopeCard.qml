@@ -55,6 +55,9 @@ PcCard {
         }
     }
 
+    /** 三条波形还看得清的最小高度，窗口更矮时由所在页面滚动。 */
+    readonly property real minimumHeight: implicitHeight - waveCanvas.Layout.preferredHeight + waveCanvas.Layout.minimumHeight
+
     objectName: "spinScopeCard"
     headerVisible: false
     padding: 0
@@ -238,6 +241,7 @@ PcCard {
 
         // GPU 示波画布 + 离线引导浮层
         Item {
+            id: waveCanvas
             Layout.fillWidth: true
             Layout.fillHeight: !root.narrow
             Layout.minimumHeight: Math.max(328, wavePlot.implicitHeight)
