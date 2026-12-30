@@ -350,7 +350,7 @@ void calibrationCancelPreservesRam() {
     }
 
     void open(const QString&) override {}
-    Row exchange(const QString& command, int) override {
+    Row exchange(const QString& command, int timeoutMs) override {
       calls.append(command);
       if (command == "info") {
         return {{"ok", true},           {"fw", 5},
@@ -382,6 +382,8 @@ void calibrationCancelPreservesRam() {
         return {{"ok", true}, {"ready", true}, {"reason", "ready"}};
       }
       if (command == "save") {
+        // 擦写 Flash 比普通命令久得多。
+        if (timeoutMs < 2000) bench::fail("reply timeout");
         return {{"ok", !rejectSave}, {"error", rejectSave ? "busy" : ""}};
       }
       if (command == "cal cogging") {
