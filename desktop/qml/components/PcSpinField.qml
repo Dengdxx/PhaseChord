@@ -17,6 +17,8 @@ Rectangle {
     property string suffix: ""
     property bool underlineOnly: false
     property bool invalid: false
+    // 值还没生效，用提醒色描边；出错、聚焦和禁用时让位给对应状态。
+    property bool attention: false
     property string accessibleName: ""
 
     signal valueEdited(real nextValue)
@@ -36,6 +38,7 @@ Rectangle {
         if (invalid) return theme.statusDangerInk
         if (input.activeFocus) return theme.focusColor
         if (!enabled) return theme.disabledLine
+        if (attention) return theme.statusWarningInk
         return hoverHandler.hovered ? theme.controlHoverLine : theme.controlLine
     }
 

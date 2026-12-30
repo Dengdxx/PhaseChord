@@ -160,7 +160,7 @@ Item {
                 stepSize: Number(row.modelData.step ?? 1)
                 decimals: Number(row.modelData.decimals ?? 0)
                 showButtons: false
-                border.color: row.dirty && !invalid ? root.theme.statusWarningInk : theme.controlLine
+                attention: row.dirty
                 accessibleName: String(row.modelData.label) + " 新值"
                 value: row.draft
                 onValueEdited: function(nextVal: double): void {
@@ -253,7 +253,7 @@ Item {
                             }
                             ModeButton {
                                 objectName: "spinModeCascade"
-                                text: "串联"
+                                text: root.viewModel.supportsCascade && root.viewModel.deviceCascade ? "● 串联" : "串联"
                                 enabled: !root.viewModel.controlsLocked && root.viewModel.supportsCascade
                                 checked: root.viewModel.mode === GuideSpinViewModel.OuterMode
                                          && root.viewModel.outerView === GuideSpinViewModel.CascadeView
@@ -263,7 +263,7 @@ Item {
                             }
                             ModeButton {
                                 objectName: "spinModeSingle"
-                                text: "单环"
+                                text: root.viewModel.supportsCascade && !root.viewModel.deviceCascade ? "● 单环" : "单环"
                                 checked: root.viewModel.mode === GuideSpinViewModel.OuterMode
                                          && root.viewModel.outerView === GuideSpinViewModel.SingleView
                                 tooltipText: root.viewModel.supportsCascade && !root.viewModel.deviceCascade ? "板卡当前用单环" : ""
