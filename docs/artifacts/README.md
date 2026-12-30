@@ -25,7 +25,7 @@
 | [旧固件实时录波数据流](data-live-trace.drawio.svg) | 旧固件（fw < 5）的采样、发送与工作台接收缓存、显示之间如何分工？ | [实时录波与瞬态测量](../protocol.md#实时录波与瞬态测量)、[瞬态示波与历史 CSV](../../desktop/README.md#瞬态示波与历史-csv) |
 | [完整配置应用](data-config-apply.drawio.svg) | 快照、分块上传、应用和读回何时改变生效配置？ | [串口配置传输](../config-format.md#串口配置传输) |
 | [双页 Flash 提交](data-config-commit.drawio.svg) | 保存过程中如何保留旧页，加载时如何选择有效记录？ | [Flash 持久化](../config-format.md#flash-持久化) |
-| [工作台操作边界](data-workbench-boundaries.drawio.svg) | 状态详情、设备调试、电机音频、波形档案与 CLI 各能执行哪些操作？ | [工作台操作边界](../../desktop/PRODUCT.md#操作边界) |
+| [工作台操作边界](data-workbench-boundaries.drawio.svg) | 状态详情、标定与试转、音频、波形档案与 CLI 各能执行哪些操作？ | [工作台操作边界](../../desktop/PRODUCT.md#操作边界) |
 
 项目标志为 [`phasechord-logo.svg`](phasechord-logo.svg)，深色底用 [`phasechord-logo-dark.svg`](phasechord-logo-dark.svg)。两者是普通 SVG，文字已转为轮廓，不含 draw.io 模型。
 

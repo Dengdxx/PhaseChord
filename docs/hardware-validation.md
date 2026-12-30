@@ -11,7 +11,7 @@
 
 Issue 16 的 Release/LTO 余量对照、峰值锁存首拍检查与分段计时查询按[快环提交余量](fast-loop-experiments.md#上板顺序)执行；该试验不替代下述板型及保护验收。
 
-[共用任务目录](../desktop/assets/hardware_guide/tasks.json)定义单板、板型和算法排查任务与只读测点场景，并在 GUI **故障排查** 中统一检索与路由定位，CLI 直接通过 `run` / `trial` 与 `config` 执行试验与配置管理。[目录校验](../desktop/src/hardware_guide/guide_catalog.cpp)
+[共用任务目录](../desktop/assets/hardware_guide/tasks.json)定义单板、板型和算法排查任务与只读测点场景，并在 GUI **排查** 页中统一检索与路由定位，CLI 直接通过 `run` / `trial` 与 `config` 执行试验与配置管理。[目录校验](../desktop/src/hardware_guide/guide_catalog.cpp)
 
 | 目的 | 顺序或前提 | 结论边界 |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 对照同一轮试转前后的计数。`spi_errors` 统计驱动记录的传输失败，包括错过预取截止点。板层因缺帧锁存 `board_fault=2` 时，该计数可能保持原值，例如 `inject spi` 丢弃本拍结果。`parity_errors` 统计每个偶校验失败的包，重读恢复后仍保留这次计数。`magnet_errors` 统计通过校验且报告磁通不足的包。异步构建会在 RAM 的 `encoder_spi_first_prefetch_fault` 保存驱动初始化以来首个预取失败的原因、拍号、起点、原截止、失败时刻和驱动阶段。用烧录的 ELF 定位该符号，只读获取并与板层首故障拍号核对；关桥时更早的失败也可能占用这条记录。需要区分重读结果时，用与板上固件对应的 ELF 符号定位 `retry_counters`，通过只读 SWD 查询 `parity_retries`（已启动重读）、`parity_recovered`（重读有效且按时发布）和 `parity_retry_no_budget`（原截止前余量不足）。[编码器错误和重读实现](../phasechord/src/board/encoder_spi.c)、[只读内存探测](build.md#烧录和调试板卡)
 
-工作台收到 `stop` 拒绝后读取 `status`。已锁存故障且读回确认关桥时，界面保留原故障码。首次读回无法确认关桥时，工作台尝试急停并复核，仍无法确认时显示输出未知。试转保护栏识别小写 `fault` 状态及非零故障码。[试转停机确认](../desktop/src/hardware_guide/guide_spin_session.cpp)、[试转视图模型](../desktop/src/hardware_guide/guide_spin_view_model.cpp)、[保护栏](../desktop/qml/pages/GuideSpinView.qml#L1996)
+工作台收到 `stop` 拒绝后读取 `status`。已锁存故障且读回确认关桥时，界面保留原故障码。首次读回无法确认关桥时，工作台尝试急停并复核，仍无法确认时显示输出未知。顶栏的 **保护** 读数识别小写 `fault` 状态及非零故障码。[试转停机确认](../desktop/src/hardware_guide/guide_spin_session.cpp)、[试转视图模型](../desktop/src/hardware_guide/guide_spin_view_model.cpp)、[顶栏](../desktop/qml/components/TopBar.qml)
 
 ### P5 校准与补偿
 
@@ -172,7 +172,7 @@ phasechord.exe --cli gain --zero build/bench/P1-zero/status.csv --known build/be
 
 `tone` 在 PWM 提交之前增加每拍计算，属于时序改动；主机测试和 Release 链接检查不能证明实际执行时间、电流纹波或音量。以下各项尚无实板数据。命令和受理条件见[音频注入协议](protocol.md#音频注入)。
 
-前提与 P3 相同：XT30 供 12 V，锁轴，实测 R/L、换相和限流已配置，采样和保护已验收。`--cli command` 屏蔽 `tone`，可用串口终端或 CAN ISO-TP 直接发送，或在工作台 **电机音频** 页按安全预算执行单项发声测试。
+前提与 P3 相同：XT30 供 12 V，锁轴，实测 R/L、换相和限流已配置，采样和保护已验收。`--cli command` 屏蔽 `tone`，可用串口终端或 CAN ISO-TP 直接发送，或在工作台 **音频** 页按安全预算执行单项发声测试。
 
 1. 记录基线。启动 `start current` 并保持 Iq 为 0，持续发送 `ping`，读取 `status` 的 `max_isr_cycles`、`min_deadline_margin` 和 `overruns`。分段计时构建另记 `timing status`。
 2. 从小幅值开始，例如 `tone 0 1000 0.1 500`。12 V、默认 `min_duty` 时电压上限约 1.21 V。记录应答里的 `ripple_a`，确认播放期间 `status.tone` 为 1、结束后回到 0，轴仍在电流模式。

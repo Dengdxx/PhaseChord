@@ -171,7 +171,7 @@ Windows 动态开发版链接完成后，CMake 调用所用 Qt SDK 的 `windeplo
 ./desktop/build/desktop/phasechord.exe --gui wave
 ```
 
-程序应打开 **波形分析** 页并加载模型录波。也可用 `--cli list` 查看台架阶段。[工作台操作](../desktop/README.md)
+程序应打开 **波形** 页并加载模型录波。也可用 `--cli list` 查看台架阶段。[工作台操作](../desktop/README.md)
 
 ### 构建发布版
 

@@ -41,7 +41,7 @@ ctest --test-dir phasechord/build/host-tests -R '^(config|config_transfer)$' --o
 
 ## 工作台测试
 
-修改试转、历史固件录波兼容、离线解析或波形显示后，从仓库根目录运行相关测试。支持精简串口推流的固件在试转时默认按 200 Hz（可在 1–500 Hz 内配置并在线切换）发送遥测。依赖快环波形的 CLI 试验检查仍按外测判据补充示波器证据。`workbench_gui_wave` 在 Qt 离屏环境打开 **波形分析** 页并截图。[工作台测试定义](../desktop/CMakeLists.txt)、[精简串口遥测推流](protocol.md#精简串口遥测推流)
+修改试转、历史固件录波兼容、离线解析或波形显示后，从仓库根目录运行相关测试。支持精简串口推流的固件在试转时默认按 200 Hz（可在 1–500 Hz 内配置并在线切换）发送遥测。依赖快环波形的 CLI 试验检查仍按外测判据补充示波器证据。`workbench_gui_wave` 在 Qt 离屏环境打开 **波形** 页并截图。[工作台测试定义](../desktop/CMakeLists.txt)、[精简串口遥测推流](protocol.md#精简串口遥测推流)
 
 ```powershell
 ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wave_plot|wave_analysis|wave_xy_plot|wave_page|native_bench|workbench_gui_wave)$' --output-on-failure --no-tests=error
@@ -51,15 +51,16 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | --- | --- | --- |
 | 波形数据和界面 | `wave_data`、`wave_export`、`wave_plot`、`wave_analysis`、`wave_xy_plot`、`wave_page`、`workbench_gui_wave` | 实时帧解码、缓存回看、录波读写、时基和测量、X–Y 配对、直方计数和 FFT 频点及幅值 |
 | 波形绘制 | `wave_plot`、`wave_analysis`、`wave_xy_plot`、`wave_page` | 实时窗刷新保留手动纵轴设置，按单位及自定义分组键（`trackGroup`）分轨显示，游标与样点测量，密集曲线的峰谷、断线和虚线，`QSGGeometryNode` 合批绘制与离屏 `Software` 光栅回退（`DrawDenseSolidRaster` + `DrawRasterPolyline`） |
-| 自定义配色与页面入口 | `appearance`、`workbench_gui_appearance`、`workbench_gui_tone`、`workbench_gui_guide`、`wave_plot` | 外观页入口、色轮、`ThemeManager` 色阶、配色保存、音频页与设备调试页离屏截图入口及换色后的波形视图 |
+| 自定义配色与页面入口 | `appearance`、`workbench_gui_appearance`、`workbench_gui_tone`、`workbench_gui_guide`、`wave_plot` | 外观页入口、色轮、`ThemeManager` 色阶、配色保存、音频页与设备页离屏截图入口及换色后的波形视图 |
 | 窗口布局与响应式 | `workbench_layout`、`workbench_layout_performance`、`native_file_dialog`、`win_frameless_helper` | 主窗口自适应断点与页面布局切换、QML 无警告加载、交互缩放与切页刷新耗时预算，原生文件对话框封装，以及无边框窗口原生消息与最大化状态回归 |
+| 外壳流程 | `workbench_shell`、`workbench_proxy_estop`、`commissioning` | 输出期间锁页与停止入口、关窗先停机、保存前处理未写入的新值并列出改动、故障提示与清除、输出未知后断电重连的只读核对、保存前核对 UID、关桥与整份 RAM |
 | 音频处理与发声页面 | `audio_processor`、`tone_controller`、`tone_page`、`workbench_gui_tone` | WAV 及流式 `0xFFFFFFFF` 管道头解析、`.m4a`（Windows Media Foundation / Linux 非 Release 构建 `PHASECHORD_RELEASE=OFF` 可选 `libav` / `ffmpeg` 回退，发布版 AppImage 回退系统 `ffmpeg`）解码及损坏 `.m4a` 拒绝、单声道化与带限 sinc 重采样（含 PWM 对齐 20 kHz）、HPF/RL 预加重与有界电流环带宽低架补偿/LPF、采样峰值预视限幅、单音/双音失真、通带/阻带、曲内动态和短素材/极端采样率边界回归、IMA-ADPCM/TPDF+噪声整形 PCM8/无损 PCM16 分包、`@` 水位限流、串口 921600 baud 带宽预检与写队列背压、预检和逐通道预算共享、后台异步预处理与取消/缓存复用、流式播放起停及掉线锁未知、失联状态恢复、页面控件锁定、宽窄布局、CAN 禁用提示与离屏截图布局 |
 | CLI 和台架流程 | `workbench_cli`、`native_bench`、`bench_stages`、`bench_trial_*`、`cli_regressions`、`can_isotp`、`gui_proxy` | 命令入口、模拟串口与 CAN、ISO-TP 管理通道、GUI 本机 IPC 代理（`--via-gui`）、P0 至 P6 兼容流程、单项动作、`audio-stream`（`--dry-run`、CAN 拒绝、`--sample-hz pwm`、ADPCM/PCM8/PCM16、带宽预检、串口 `!` / `@` 推流回环与 `doctor --for audio`）、停机和异常处理 |
 | 调试单步接口 | `commissioning` | 单步接口的模拟结果、板卡 UID 与参数核对、校准取消及失联处理 |
 | 任务目录与快照核对 | `guide_model` | 任务/场景/PCB/网络引用校验，以及全量配置快照比较 |
 | 单项执行边界 | `task_execution` | 当前 UID/参数复核、float32 写后读回、准备拒绝、流式采集委托、取消与失步、限时及停机证据 |
 | 录波事件覆盖 | `bench_trace_events_pwm`、`bench_trace_events_position-move` | 实际 PWM/运动覆盖、缺起始/终止观察不通过、活动输出前的空闲不是随后关断 |
-| 标定与参数弹窗 | `guide_calibration`、`hardware_guide_recovery` | 四项标定、6 项 `calibration_*` 参数弹窗写回与重置、取消/失败停机后自动重读并保留 RAM 快照、恢复与新操作清除底栏故障提示、保存/重启核对、状态详情路由、CAN 控件与 `--via-gui` 拒绝 |
+| 标定与限值 | `guide_calibration`、`hardware_guide_recovery` | 逐步标定与现场确认、`calibration_*` 本步限值写回与重置、取消/失败停机后自动重读并保留 RAM 快照、恢复与新操作清除提示条、保存/重启核对、状态详情路由、CAN 控件与 `--via-gui` 拒绝 |
 | 试转参数与就绪 | `guide_spin`、`hardware_guide_recovery` | 未配置零值、具体固件原因、读回保留草稿、同设备查询保留参数标记 |
 | 试转停机与推流 | `guide_spin` | 停机被拒后的故障读回、急停回执与状态分流、输出未知保留，1–500 Hz 可配推流帧时间/数值与运行中在线切换、`500 Hz × 30 s` 窗口容量、故障退出关流、小写故障状态及停机时末样点可见 |
 | 试转参考曲线 | `guide_spin` | 曲线计算与正弦 3×3 最小二乘滞后/幅比解调、1280×694 下 1×4 共用参数行与曲线控件零溢出、独立误差第 4 轨、`REFERENCE_VALID=0` 时外环推流参考还原、在线 `ref ff 0` 切换与前馈对照仿真；未验证实板在线带电跟踪效果 |
@@ -69,7 +70,7 @@ ctest --test-dir desktop/build/desktop -R '^(guide_spin|wave_data|wave_export|wa
 | 上位机参数辨识 | `parameter_identification` | 死区、`Kt` 与空载机械参数的拟合及在线流程隔离恢复；带载 J、B、正反向摩擦拟合的精确还原与加噪容差、齿槽电流与外部力矩前馈扣除、无效与跨换向窗口作废、各项失败判据 |
 | 带载辨识流程 | `load_identification`、`cli_regressions` | 固件轴控制器驱动刚体负载，经 CLI 跑完整流程：J 与摩擦误差、按力矩计的 B 误差、写入后机械参考与跟随误差；随转角变化的重力由外部 `torque_ff` 抵消时的同等误差；预检拒绝，以及限幅、故障、断连、越界和取消时停机且不写参数。`load_identification` 仅在非 MSVC 平台构建；`cli_regressions` 检查命令选项与 dry-run。不证明实板精度 |
 | 电机手册资料库 | `motor_profile` | 异构原文字段、缺项与重名、重启读取、独立导入导出、写入失败与多实例合并；不访问 MCU 或真实用户资料目录 |
-| 电机档案页 | `motor_profile_page` | 临时资料库中的编辑、保存和重新打开，原文参数及缺项保留、活动单元格提交、离开页签保存确认与子模态窗口保护；离屏验证嵌入页面布局 |
+| 档案页 | `motor_profile_page` | 默认只读与编辑切换，临时资料库中的编辑、保存和重新打开，原文参数及缺项保留、活动单元格提交、离开页面保存确认与子模态窗口保护；离屏验证嵌入页面布局 |
 | 头文件增量构建 | `desktop_incremental_build` | 真实 Release Ninja 对象的头文件修改重编译、丢依赖反例、允许生成源零头依赖、失败恢复；Windows 覆盖中文/空格路径、936 与 UTF-8、无控制台进程及多编译选项 |
 | 候选固件复测 | `firmware_retest` | 模拟完整参数/表恢复、部分应用和动作失败、超时/中断、关桥未知、预检拒绝只读，以及身份与结果归档保留 |
 
@@ -119,9 +120,9 @@ cmake --build desktop/build/release --target measure_live_frame
 
 ### 用模型录波检查波形图
 
-1. 在 **波形分析** 中点击 **模型演示**，选择 **正向 Iq 阶跃**。基线应显示实线，候选应显示虚线。
+1. 在 **波形** 页点击 **打开… → 电机模型演示**，选择 **正向 Iq 阶跃**。基线应显示实线，候选应显示虚线。
 2. 在 **分析** 中选 **频谱**，将 **FFT 点数** 设为 32。保持整段时间窗，应看到频率轴及幅值曲线。切换到 **直方图**，调整 **分箱数**，检查计数分布是否随设置变化。
-3. 在 **横轴** 中选 **Id 电流**，保留 **Iq 电流** 作为可见通道。双击同一 X–Y 分图中的两个样点，检查 ΔX 和 ΔY，随后切回 **时间轴**，检查原时轴上的两轮波形。
+3. 在 **横轴** 中选 **Id 电流**，保留 **Iq 电流** 作为可见通道。双击同一 X–Y 分图中的两个样点，检查 ΔX 和 ΔY，随后切回 **时间**，检查原时轴上的两轮波形。
 
 试转曲线保留显示窗口内收到的样点，并将轨内读数与曲线合并重绘。`guide_spin` 检查节流刷新后的末样点及推流状态，`wave_plot` 检查实时窗更新、游标和测量。改写 `desktop/qml/` 后可单独运行 `cmake --build desktop/build/desktop --target workbench_qml_qmllint` 确认 QML 静态检查零警告。[试转回归](../desktop/tests/hardware_guide/guide_spin_test.cpp)、[波形回归](../desktop/tests/wave/wave_plot_test.cpp)、[绘图工具](../desktop/src/wave/gpu_plot_utils.cpp)
 
@@ -157,7 +158,7 @@ ctest --test-dir build/sdk --output-on-failure --no-tests=error
    ./phasechord/build/host-tests/servo_plant_test.exe --wave-demo desktop/assets/wave/wave-demo.csv desktop/assets/wave/wave-demo-candidate.csv
    ```
 
-3. 重新构建工作台以嵌入新的 CSV。打开 **波形分析**，点击 **模型演示**，检查正反向电流阶跃和定位录波。[构建工作台](build.md#构建开发版)
+3. 重新构建工作台以嵌入新的 CSV。打开 **波形** 页，点击 **打开… → 电机模型演示**，检查正反向电流阶跃和定位录波。[构建工作台](build.md#构建开发版)
 
 ## 实板检查
 
