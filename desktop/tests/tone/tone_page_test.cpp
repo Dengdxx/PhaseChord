@@ -128,6 +128,10 @@ void CheckActions(ToneViewModel& vm, ToneController& controller,
               vm.noteText() == controller.snapshot().message && vm.playing() &&
               vm.voltsName().contains(u"合计"_s),
           "playback feedback must become visible");
+  const auto sounding = vm.channels().first().toMap();
+  Require(sounding[u"text"_s].toString().startsWith(u"C5 523 Hz"_s) &&
+              sounding[u"ripple"_s].toString().endsWith(u" mA"_s),
+          "a sounding channel must show its own share of the ripple");
   stopAndWait();
 
   vm.replayChannel(0);
@@ -159,6 +163,8 @@ void CheckActions(ToneViewModel& vm, ToneController& controller,
   vm.playMelody(u"alert"_s);
   WaitFor([&] { return controller.snapshot().melodyId == u"alert"_s; },
           "alert melody did not start");
+  Require(vm.commandHint().contains(u"tone play alert 0.12"_s),
+          "the last command must stay readable for scripting");
   Require(controller.snapshot().lastCommand == u"tone play alert 0.12"_s,
           "melody command did not use unified amplitude");
 
