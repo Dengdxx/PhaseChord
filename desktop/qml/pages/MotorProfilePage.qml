@@ -335,6 +335,7 @@ Item {
                             Label {
                                 width: parent.width
                                 text: String(profileItem.modelData.subtitle)
+                                wrapMode: Text.WordWrap
                                 color: profileItem.active ? root.theme.selectionText : root.theme.mutedText
                             }
                         }
@@ -643,7 +644,8 @@ Item {
                                 onClicked: {
                                     const row = root.viewModel.addRow()
                                     fieldsList.positionViewAtIndex(row, ListView.End)
-                                    (fieldsList.itemAtIndex(row) as FieldRow).focusName()
+                                    const added = fieldsList.itemAtIndex(row) as FieldRow
+                                    added.focusName()
                                 }
                             }
                         }

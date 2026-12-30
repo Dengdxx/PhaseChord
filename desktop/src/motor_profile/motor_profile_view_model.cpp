@@ -293,13 +293,16 @@ void MotorProfileViewModel::markDirty() {
 void MotorProfileViewModel::rebuildProfileList() {
   QVariantList list;
   for (const auto& profile : library_.profiles()) {
-    const QString count = u"%1 项"_s.arg(profile.fields.size());
+    // 同名档案常常只差型号或手册版本，列表里要能分清。
+    QStringList identity{profile.manufacturer, profile.model, profile.revision};
+    identity.removeAll(QString{});
+    QStringList lines{identity.join(u" · "_s),
+                      u"%1 项"_s.arg(profile.fields.size())};
+    lines.removeAll(QString{});
     list.append(QVariantMap{
         {u"id"_s, profile.id},
         {u"name"_s, profile.name},
-        {u"subtitle"_s, profile.manufacturer.isEmpty()
-                            ? count
-                            : profile.manufacturer + u" · "_s + count},
+        {u"subtitle"_s, lines.join(u'\n')},
     });
   }
   profile_list_ = std::move(list);
