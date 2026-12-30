@@ -27,6 +27,10 @@ using bench::Console;
 using bench::Row;
 using Progress = std::function<void(const QJsonObject&)>;
 
+// 写 Flash 要擦页、写入并校验，期间板卡不应答；按普通命令的时限等，会把已经
+// 存好的配置报成失败。
+constexpr int kSaveTimeoutMs = 5000;
+
 const QString kSimulatedUid = u"002900343147501832373433"_s;
 const QStringList kParameterKeys{u"bus_voltage_v"_s,
                                  u"current_limit_a"_s,
@@ -72,8 +76,9 @@ void ValidateRequest(const Request& request) {
   }
 }
 
-Row Call(Console& port, const QString& command) {
-  auto reply = port.exchange(command);
+Row Call(Console& port, const QString& command,
+         int timeout_ms = 500) {
+  auto reply = port.exchange(command, timeout_ms);
   if (!reply.value(u"ok"_s).toBool()) {
     bench::fail(u"命令 %1 被拒绝（%2）。"_s.arg(
         command, reply.value(u"error"_s).toString(u"应答无效"_s)));
@@ -408,7 +413,7 @@ CalibrationReadback runCalibration(const QString& action, const Row& expected,
     if (action == "save") {
       CheckCanceled(cancel);
       result.save_sent = true;
-      Call(port, "save");
+      Call(port, "save", kSaveTimeoutMs);
       result.saved = before;
     } else if (action == "zero") {
       result.ram_may_have_changed = true;
