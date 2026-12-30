@@ -32,6 +32,18 @@ Item {
         font.pixelSize: 14
     }
 
+    // 只读，但可以选中复制，报问题时不用照着抄。
+    component CopyableText: TextEdit {
+        Layout.fillWidth: true
+        readOnly: true
+        selectByMouse: true
+        color: root.theme.panelText
+        selectionColor: root.theme.selectionBackground
+        selectedTextColor: root.theme.selectionText
+        font.pixelSize: 14
+        wrapMode: TextEdit.WrapAnywhere
+    }
+
     component Fact: ColumnLayout {
         id: fact
         property string label: ""
@@ -111,22 +123,12 @@ Item {
                             wrapMode: Text.WordWrap
                         }
                         FieldLabel { text: "固件"; Layout.alignment: Qt.AlignTop }
-                        Text {
-                            Layout.fillWidth: true
-                            text: root.field(4)
-                            color: root.theme.panelText
-                            font.pixelSize: 14
-                            wrapMode: Text.WrapAnywhere
-                        }
+                        CopyableText { text: root.field(4) }
                         FieldLabel { text: "UID"; Layout.alignment: Qt.AlignTop }
-                        Text {
+                        CopyableText {
                             objectName: "deviceUidText"
-                            Layout.fillWidth: true
                             text: root.app.deviceUid.length > 0 ? root.app.deviceUid : "—"
-                            color: root.theme.panelText
                             font.family: "Consolas"
-                            font.pixelSize: 14
-                            wrapMode: Text.WrapAnywhere
                         }
                     }
 
